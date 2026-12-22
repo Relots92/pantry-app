@@ -1,20 +1,1599 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
-export default function App() {
+type Category = 'Pantry' | 'Fridge' | 'Freezer';
+
+type PantryItem = {
+  id: string;
+  name: string;
+  category: Category;
+  quantity: number;
+  unit: string;
+  size?: string;
+  barcode?: string;
+  expiry: string;
+  emoji: string;
+};
+
+type RecipeIngredient = {
+  id: string;
+  name: string;
+  amount: number;
+  unit: string;
+};
+
+type Recipe = {
+  id: string;
+  name: string;
+  servings: number;
+  instructions: string;
+  ingredients: RecipeIngredient[];
+  sourceUrl?: string;
+};
+
+type ShoppingEntry = {
+  id: string;
+  recipeId: string;
+  recipeName: string;
+  ingredientName: string;
+  quantity: number;
+  unit: string;
+  kind: 'missing' | 'restock';
+  checked: boolean;
+};
+
+type DraftIngredient = {
+  id: string;
+  name: string;
+  amount: string;
+  unit: string;
+};
+
+const STORAGE_KEY = '@pantry_items';
+const RECIPES_STORAGE_KEY = '@pantry_recipes';
+const SHOPPING_STORAGE_KEY = '@pantry_shopping';
+
+const starterItems: PantryItem[] = [
+  { id: '1', name: 'Greek Yogurt', category: 'Fridge', quantity: 2, unit: 'cups', expiry: '2026-12-24', emoji: '🥛' },
+  { id: '2', name: 'Avocados', category: 'Pantry', quantity: 3, unit: 'avocados', expiry: '2026-12-27', emoji: '🥑' },
+  { id: '3', name: 'Eggs', category: 'Fridge', quantity: 8, unit: 'eggs', expiry: '2027-01-04', emoji: '🥚' },
+  { id: '4', name: 'Cherry Tomatoes', category: 'Fridge', quantity: 1, unit: 'pack', expiry: '2026-12-21', emoji: '🍅' },
+  { id: '5', name: 'Sourdough Bread', category: 'Pantry', quantity: 1, unit: 'loaf', expiry: '2026-12-23', emoji: '🍞' },
+  { id: '6', name: 'Frozen Berries', category: 'Freezer', quantity: 1, unit: 'bag', expiry: '2027-03-10', emoji: '🫐' },
+];
+
+const categoryIcons: Record<Category, string> = {
+  Pantry: '🥫',
+  Fridge: '🧊',
+  Freezer: '❄️',
+};
+
+const fractionValues: Record<string, number> = {
+  '½': 0.5,
+  '⅓': 1 / 3,
+  '⅔': 2 / 3,
+  '¼': 0.25,
+  '¾': 0.75,
+  '⅛': 0.125,
+  '⅜': 0.375,
+  '⅝': 0.625,
+  '⅞': 0.875,
+};
+
+function parseAmount(value: string) {
+  const normalized = value.replace(/(\d)\s+([½⅓⅔¼¾⅛⅜⅝⅞])/g, '$1$2');
+  const mixed = normalized.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+  if (mixed) return Number(mixed[1]) + Number(mixed[2]) / Number(mixed[3]);
+  const fraction = normalized.match(/^(\d+)\/(\d+)$/);
+  if (fraction) return Number(fraction[1]) / Number(fraction[2]);
+  if (normalized in fractionValues) return fractionValues[normalized];
+  return Number(normalized);
+}
+
+function parseIngredientLine(line: string, index: number): RecipeIngredient | null {
+  const cleanLine = line.replace(/^\s*(?:[-*•]\s*|\d+[.)]\s*)/, '').trim();
+  if (!cleanLine) return null;
+
+  const amountMatch = cleanLine.match(/^(\d+\s+\d+\/\d+|\d+\s*[½⅓⅔¼¾⅛⅜⅝⅞]|\d+\/\d+|\d+(?:\.\d+)?|[½⅓⅔¼¾⅛⅜⅝⅞])\s*(.*)$/);
+  let amount = 1;
+  let remainder = cleanLine;
+  let unit = 'pcs';
+  if (amountMatch) {
+    amount = parseAmount(amountMatch[1]);
+    remainder = amountMatch[2].trim();
+    const unitMatch = remainder.match(/^(cups?|c\.?|tablespoons?|tbsp\.?|teaspoons?|tsp\.?|fl\s?oz|millilit(?:er|re)s?|ml|lit(?:er|re)s?|l|grams?|g|kilograms?|kg|milligrams?|mg|ounces?|oz|pounds?|lbs?|cloves?|cans?|packages?|packs?|cartons?|bottles?|bags?|jars?|loaves?|tubs?|pints?|quarts?|gallons?|dozen|pinch(?:es)?|slices?|pieces?|pcs?|eggs?|avocados?)(?:\b|$)\s*/i);
+    if (unitMatch) {
+      unit = displayUnitLabel(unitMatch[1].replace(/\.$/, ''));
+      remainder = remainder.slice(unitMatch[0].length).trim();
+    }
+  } else if (/\bto taste\b/i.test(remainder)) {
+    unit = 'to taste';
+    remainder = remainder.replace(/\bto taste\b/i, '').trim();
+  }
+
+  const name = remainder.replace(/^[,;:\-–]+|[,;:]+$/g, '').trim();
+  if (!name || !Number.isFinite(amount) || amount <= 0) return null;
+  return { id: `import-${index}-${Date.now()}`, name, amount, unit };
+}
+
+function findStructuredRecipe(value: unknown): Record<string, unknown> | null {
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const found = findStructuredRecipe(entry);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  const object = value as Record<string, unknown>;
+  const type = object['@type'];
+  const types = Array.isArray(type) ? type : [type];
+  if (types.some((entry) => typeof entry === 'string' && entry.split(/[/:]/).pop() === 'Recipe')) {
+    return object;
+  }
+  for (const entry of Object.values(object)) {
+    const found = findStructuredRecipe(entry);
+    if (found) return found;
+  }
+  return null;
+}
+
+function structuredRecipeToDraft(recipe: Record<string, unknown>) {
+  const rawIngredients = Array.isArray(recipe.recipeIngredient) ? recipe.recipeIngredient : [];
+  const ingredients = rawIngredients
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry, index) => parseIngredientLine(entry, index))
+    .filter((entry): entry is RecipeIngredient => entry !== null);
+  const instructionsValue = recipe.recipeInstructions;
+  const instructions = typeof instructionsValue === 'string'
+    ? instructionsValue
+    : Array.isArray(instructionsValue)
+      ? instructionsValue
+          .map((entry) => {
+            if (typeof entry === 'string') return entry;
+            if (entry && typeof entry === 'object') {
+              const object = entry as Record<string, unknown>;
+              return typeof object.text === 'string' ? object.text : '';
+            }
+            return '';
+          })
+          .filter(Boolean)
+          .join('\n')
+      : '';
+  return {
+    name: typeof recipe.name === 'string' ? recipe.name : '',
+    servings: typeof recipe.recipeYield === 'string' || typeof recipe.recipeYield === 'number'
+      ? String(recipe.recipeYield).match(/\d+(?:\.\d+)?/)?.[0] ?? '2'
+      : '2',
+    instructions,
+    ingredients,
+  };
+}
+
+function parseRecipeText(text: string) {
+  const jsonLdBlocks = [...text.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  for (const block of jsonLdBlocks) {
+    try {
+      const recipe = findStructuredRecipe(JSON.parse(block[1]));
+      if (recipe) return structuredRecipeToDraft(recipe);
+    } catch {
+      continue;
+    }
+  }
+
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  let name = '';
+  let servings = '2';
+  let inIngredients = false;
+  let inInstructions = false;
+  const ingredients: RecipeIngredient[] = [];
+  const instructions: string[] = [];
+  for (const line of lines) {
+    const heading = line.replace(/:$/, '').trim();
+    if (/^(ingredients?)$/i.test(heading)) {
+      inIngredients = true;
+      inInstructions = false;
+      continue;
+    }
+    if (/^(instructions?|directions?|method|preparation|steps?)$/i.test(heading)) {
+      inIngredients = false;
+      inInstructions = true;
+      continue;
+    }
+    if (inInstructions) {
+      instructions.push(line.replace(/^\s*(?:[-*•]\s*|\d+[.)]\s*)/, ''));
+      continue;
+    }
+    const servingMatch = line.match(/^(?:serves?|yield|makes)\s*:?\s*(\d+(?:\.\d+)?)/i);
+    if (servingMatch) {
+      servings = servingMatch[1];
+      continue;
+    }
+
+    const parsed = parseIngredientLine(line, ingredients.length);
+    if (parsed && (inIngredients || /^\s*(?:[-*•]|\d|[½⅓⅔¼¾⅛⅜⅝⅞])/.test(line))) {
+      ingredients.push(parsed);
+      continue;
+    }
+    if (!name && !inIngredients) name = line.replace(/^#+\s*/, '');
+  }
+  return { name, servings, instructions: instructions.join('\n'), ingredients };
+}
+
+function daysUntil(date: string) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const expiry = new Date(`${date}T00:00:00`);
+  return Math.ceil((expiry.getTime() - today.getTime()) / 86400000);
+}
+
+function expiryLabel(date: string) {
+  const days = daysUntil(date);
+  if (days < 0) return 'Expired';
+  if (days === 0) return 'Expires today';
+  if (days === 1) return 'Expires tomorrow';
+  if (days <= 7) return `Expires in ${days} days`;
+  return `By ${new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+}
+
+function normalizeIngredientName(name: string) {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => {
+      if (word.endsWith('ies') && word.length > 4) return `${word.slice(0, -3)}y`;
+      if (word.endsWith('oes') && word.length > 4) return word.slice(0, -2);
+      if (word.endsWith('s') && !word.endsWith('ss') && word.length > 3) return word.slice(0, -1);
+      return word;
+    })
+    .join(' ');
+}
+
+function ingredientNamesMatch(first: string, second: string) {
+  const normalizedFirst = normalizeIngredientName(first);
+  const normalizedSecond = normalizeIngredientName(second);
+  return Boolean(normalizedFirst && normalizedSecond) &&
+    (normalizedFirst === normalizedSecond ||
+      ` ${normalizedFirst} `.includes(` ${normalizedSecond} `) ||
+      ` ${normalizedSecond} `.includes(` ${normalizedFirst} `));
+}
+
+const COMMON_UNITS = [
+  'pcs', 'eggs', 'avocados', 'slices', 'cloves', 'dozen', 'cartons', 'bottles', 'packs', 'bags', 'cans', 'jars', 'loaves', 'tubs',
+  'ml', 'L', 'tsp', 'tbsp', 'cups', 'fl oz', 'pints', 'quarts', 'gallons', 'g', 'kg', 'oz', 'lb',
+];
+
+type UnitDimension = 'count' | 'volume' | 'weight';
+type UnitMeasure = { dimension: UnitDimension; factor: number; family?: string };
+
+function normalizeUnit(unit: string) {
+  const normalized = unit.toLowerCase().trim().replace(/[.\s]/g, '');
+  const aliases: Record<string, string> = {
+    pieces: 'pcs', piece: 'pcs', pc: 'pcs', each: 'pcs', item: 'pcs', items: 'pcs',
+    egg: 'eggs', avocado: 'avocados', banana: 'bananas', apple: 'apples', slice: 'slices',
+    carton: 'cartons', bottle: 'bottles', pack: 'packs', bag: 'bags', can: 'cans',
+    jar: 'jars', loaf: 'loaves', box: 'boxes', tub: 'tubs', clove: 'cloves',
+    cup: 'cups', c: 'cups', liter: 'l', litre: 'l', liters: 'l', litres: 'l',
+    milliliter: 'ml', millilitre: 'ml', milliliters: 'ml', millilitres: 'ml',
+    teaspoon: 'tsp', teaspoons: 'tsp', tablespoon: 'tbsp', tablespoons: 'tbsp',
+    pint: 'pints', quart: 'quarts', gallon: 'gallons', 'fluidounce': 'floz',
+    gram: 'g', grams: 'g', kilogram: 'kg', kilograms: 'kg', milligram: 'mg', milligrams: 'mg',
+    ounce: 'oz', ounces: 'oz', pound: 'lb', pounds: 'lb', lbs: 'lb',
+  };
+  return aliases[normalized] ?? normalized;
+}
+
+function displayUnitLabel(unit: string) {
+  const normalized = normalizeUnit(unit);
+  const labels: Record<string, string> = { l: 'L', floz: 'fl oz' };
+  return labels[normalized] ?? normalized;
+}
+
+function getUnitMeasure(unit: string): UnitMeasure | null {
+  const normalized = normalizeUnit(unit);
+  const countFamilies: Record<string, string> = {
+    pcs: 'pcs', eggs: 'eggs', avocados: 'avocados', slices: 'slices', cloves: 'cloves',
+    bananas: 'bananas', apples: 'apples', cartons: 'cartons', bottles: 'bottles',
+    packs: 'packs', bags: 'bags', cans: 'cans', jars: 'jars', loaves: 'loaves',
+    tubs: 'tubs', boxes: 'boxes',
+  };
+  if (countFamilies[normalized]) return { dimension: 'count', factor: 1, family: countFamilies[normalized] };
+  if (normalized === 'dozen') return { dimension: 'count', factor: 12, family: 'pcs' };
+  if (normalized === 'ml') return { dimension: 'volume', factor: 1 };
+  if (normalized === 'l') return { dimension: 'volume', factor: 1000 };
+  if (normalized === 'tsp') return { dimension: 'volume', factor: 4.92892 };
+  if (normalized === 'tbsp') return { dimension: 'volume', factor: 14.7868 };
+  if (normalized === 'cups') return { dimension: 'volume', factor: 236.588 };
+  if (normalized === 'floz') return { dimension: 'volume', factor: 29.5735 };
+  if (normalized === 'pints') return { dimension: 'volume', factor: 473.176 };
+  if (normalized === 'quarts') return { dimension: 'volume', factor: 946.353 };
+  if (normalized === 'gallons') return { dimension: 'volume', factor: 3785.41 };
+  if (normalized === 'mg') return { dimension: 'weight', factor: 0.001 };
+  if (normalized === 'g') return { dimension: 'weight', factor: 1 };
+  if (normalized === 'kg') return { dimension: 'weight', factor: 1000 };
+  if (normalized === 'oz') return { dimension: 'weight', factor: 28.3495 };
+  if (normalized === 'lb') return { dimension: 'weight', factor: 453.592 };
+  return null;
+}
+
+function isCommonUnit(unit: string) {
+  return COMMON_UNITS.some((option) => normalizeUnit(option) === normalizeUnit(unit));
+}
+
+function suggestedUnitsFor(name: string) {
+  const normalized = name.toLowerCase();
+  if (/\b(milk|juice|water|broth|cream|drink|soda)\b/.test(normalized)) return ['cartons', 'bottles', 'L', 'ml'];
+  if (/\b(egg|eggs)\b/.test(normalized)) return ['eggs', 'dozen', 'pcs'];
+  if (/\b(flour|sugar|rice|oats|salt|cheese|butter)\b/.test(normalized)) return ['g', 'kg', 'cups', 'oz'];
+  if (/\b(oil|vinegar|sauce)\b/.test(normalized)) return ['ml', 'L', 'tbsp', 'bottles'];
+  if (/\b(bread|loaf)\b/.test(normalized)) return ['loaves', 'slices', 'pcs'];
+  if (/\b(avocado|avocados)\b/.test(normalized)) return ['avocados', 'pcs', 'bags'];
+  if (/\b(apple|apples|banana|bananas|tomato|tomatoes|lemon|lemons)\b/.test(normalized)) return ['pcs', 'bags', 'kg'];
+  return ['pcs', 'g', 'ml', 'cups'];
+}
+
+function parsePackageSize(size: string | undefined) {
+  if (!size) return null;
+  const match = size.trim().match(/^(\d+(?:\.\d+)?)\s*(fl\s?oz|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|lbs?|cups?|tsp|tbsp|pints?|quarts?|gallons?|pcs?|pieces?|eggs?|dozen)$/i);
+  if (!match) return null;
+  const unit = normalizeUnit(match[2]);
+  const measure = getUnitMeasure(unit);
+  const displayUnit = displayUnitLabel(unit);
+  return measure ? { amount: Number(match[1]), unit: displayUnit, measure } : null;
+}
+
+function formatAmount(amount: number) {
+  return Number(amount.toFixed(2)).toString();
+}
+
+function pantryAmountInUnit(item: PantryItem, targetUnit: string) {
+  const target = getUnitMeasure(targetUnit);
+  if (!target) {
+    return normalizeUnit(item.unit) === normalizeUnit(targetUnit) ? item.quantity : null;
+  }
+  const stockUnit = getUnitMeasure(item.unit);
+  const packageSize = parsePackageSize(item.size);
+  const stockCompatible = stockUnit ? measuresCompatible(stockUnit, target) : false;
+  const packageCompatible = packageSize ? measuresCompatible(packageSize.measure, target) : false;
+  const usePackageSize = !stockCompatible && packageCompatible;
+  const stockMeasure = usePackageSize ? packageSize?.measure : stockUnit;
+  if (!stockMeasure || !measuresCompatible(stockMeasure, target)) return null;
+  const basePerStockUnit = usePackageSize ? packageSize!.amount * packageSize!.measure.factor : stockUnit!.factor;
+  return (item.quantity * basePerStockUnit) / target.factor;
+}
+
+function measuresCompatible(first: UnitMeasure, second: UnitMeasure) {
+  return first.dimension === second.dimension &&
+    (first.dimension !== 'count' || first.family === second.family || first.family === 'pcs' || second.family === 'pcs');
+}
+
+function ingredientAmountInStockUnits(item: PantryItem, amount: number, ingredientUnit: string) {
+  const ingredientMeasure = getUnitMeasure(ingredientUnit);
+  if (!ingredientMeasure) {
+    return normalizeUnit(item.unit) === normalizeUnit(ingredientUnit) ? amount : null;
+  }
+  const stockUnit = getUnitMeasure(item.unit);
+  const packageSize = parsePackageSize(item.size);
+  const stockCompatible = stockUnit ? measuresCompatible(stockUnit, ingredientMeasure) : false;
+  const packageCompatible = packageSize ? measuresCompatible(packageSize.measure, ingredientMeasure) : false;
+  const usePackageSize = !stockCompatible && packageCompatible;
+  const stockMeasure = usePackageSize ? packageSize?.measure : stockUnit;
+  if (!stockMeasure || !measuresCompatible(stockMeasure, ingredientMeasure)) return null;
+  const basePerStockUnit = usePackageSize ? packageSize!.amount * packageSize!.measure.factor : stockUnit!.factor;
+  return (amount * ingredientMeasure.factor) / basePerStockUnit;
+}
+
+function displayInventoryQuantity(item: PantryItem) {
+  const stockUnit = getUnitMeasure(item.unit);
+  const packageSize = parsePackageSize(item.size);
+  const partialPackage = Math.abs(item.quantity - Math.round(item.quantity)) > 0.001;
+  if ((!stockUnit || stockUnit.dimension === 'count') && partialPackage && packageSize && packageSize.measure.dimension !== 'count') {
+    return {
+      quantity: formatAmount(item.quantity * packageSize.amount),
+      unit: packageSize.unit,
+    };
+  }
+  return { quantity: formatAmount(item.quantity), unit: item.unit };
+}
+
+function UnitSelector({
+  value,
+  onChange,
+  suggested,
+}: {
+  value: string;
+  onChange: (unit: string) => void;
+  suggested: string[];
+}) {
+  const options = [...new Set(suggested)];
   return (
-    <View style={styles.container}>
-      <Text>Open up App.tsx to start working on your app!</Text>
-      <StatusBar style="auto" />
+    <View style={styles.unitPicker}>
+      <Text style={styles.unitPickerLabel}>Suggested units</Text>
+      <View style={styles.unitChoices}>
+        {options.map((option) => (
+          <Pressable
+            key={option}
+            style={[styles.unitChip, normalizeUnit(value) === normalizeUnit(option) && styles.unitChipActive]}
+            onPress={() => onChange(option)}
+          >
+            <Text style={[styles.unitChipText, normalizeUnit(value) === normalizeUnit(option) && styles.unitChipTextActive]}>{option}</Text>
+          </Pressable>
+        ))}
+        <Pressable
+          style={[styles.unitChip, !isCommonUnit(value) && styles.unitChipActive]}
+          onPress={() => onChange('')}
+        >
+          <Text style={[styles.unitChipText, !isCommonUnit(value) && styles.unitChipTextActive]}>Custom</Text>
+        </Pressable>
+      </View>
+      <Text style={styles.unitPickerLabel}>All common units</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.allUnits}>
+        {COMMON_UNITS.map((option) => (
+          <Pressable
+            key={option}
+            style={[styles.unitChip, normalizeUnit(value) === normalizeUnit(option) && styles.unitChipActive]}
+            onPress={() => onChange(option)}
+          >
+            <Text style={[styles.unitChipText, normalizeUnit(value) === normalizeUnit(option) && styles.unitChipTextActive]}>{option}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      {!isCommonUnit(value) && (
+        <TextInput
+          value={value}
+          onChangeText={onChange}
+          placeholder="Enter a custom unit"
+          placeholderTextColor="#A2A298"
+          style={styles.field}
+        />
+      )}
     </View>
   );
 }
 
+function App() {
+  const [items, setItems] = useState<PantryItem[]>(starterItems);
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [shoppingEntries, setShoppingEntries] = useState<ShoppingEntry[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [search, setSearch] = useState('');
+  const [activeCategory, setActiveCategory] = useState<'All' | Category>('All');
+  const [activeTab, setActiveTab] = useState<'Inventory' | 'Recipes' | 'Shopping'>('Inventory');
+  const [modalVisible, setModalVisible] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [quantity, setQuantity] = useState('1');
+  const [unit, setUnit] = useState('pcs');
+  const [unitTouched, setUnitTouched] = useState(false);
+  const [size, setSize] = useState('');
+  const [barcode, setBarcode] = useState('');
+  const [category, setCategory] = useState<Category>('Pantry');
+  const [expiry, setExpiry] = useState('2027-01-15');
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [recipeModalVisible, setRecipeModalVisible] = useState(false);
+  const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
+  const [recipeName, setRecipeName] = useState('');
+  const [recipeServings, setRecipeServings] = useState('2');
+  const [recipeInstructions, setRecipeInstructions] = useState('');
+  const [draftIngredients, setDraftIngredients] = useState<DraftIngredient[]>([]);
+  const [draftIngredientName, setDraftIngredientName] = useState('');
+  const [draftIngredientAmount, setDraftIngredientAmount] = useState('1');
+  const [draftIngredientUnit, setDraftIngredientUnit] = useState('pcs');
+  const [draftUnitTouched, setDraftUnitTouched] = useState(false);
+  const [recipeImportText, setRecipeImportText] = useState('');
+  const [recipeImportUrl, setRecipeImportUrl] = useState('');
+  const [recipeImportLoading, setRecipeImportLoading] = useState(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const scanInProgress = React.useRef(false);
+
+  useEffect(() => {
+    Promise.all([
+      AsyncStorage.getItem(STORAGE_KEY),
+      AsyncStorage.getItem(RECIPES_STORAGE_KEY),
+      AsyncStorage.getItem(SHOPPING_STORAGE_KEY),
+    ])
+      .then(([storedItems, storedRecipes, storedShopping]) => {
+        if (storedItems) {
+          const savedItems: PantryItem[] = JSON.parse(storedItems);
+          setItems(
+            savedItems.map((item) => {
+              const normalizedName = normalizeIngredientName(item.name);
+              if (normalizeUnit(item.unit) !== 'pcs' && normalizeUnit(item.unit) !== 'pc') return item;
+              if (normalizedName === 'egg') return { ...item, unit: 'eggs' };
+              if (normalizedName === 'avocado') return { ...item, unit: 'avocados' };
+              return item;
+            }),
+          );
+        }
+        if (storedRecipes) setRecipes(JSON.parse(storedRecipes));
+        if (storedShopping) setShoppingEntries(JSON.parse(storedShopping));
+      })
+      .catch(() => Alert.alert('Storage unavailable', 'Saved pantry and recipe data could not be loaded.'))
+      .finally(() => setLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(items)).catch(() =>
+      Alert.alert('Save failed', 'Pantry changes could not be saved on this device.'),
+    );
+  }, [items, loaded]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    AsyncStorage.setItem(RECIPES_STORAGE_KEY, JSON.stringify(recipes)).catch(() =>
+      Alert.alert('Save failed', 'Recipe changes could not be saved on this device.'),
+    );
+  }, [recipes, loaded]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    AsyncStorage.setItem(SHOPPING_STORAGE_KEY, JSON.stringify(shoppingEntries)).catch(() =>
+      Alert.alert('Save failed', 'Shopping list changes could not be saved on this device.'),
+    );
+  }, [shoppingEntries, loaded]);
+
+  const filteredItems = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return items.filter((item) => {
+      const categoryMatches = activeCategory === 'All' || item.category === activeCategory;
+      const searchMatches = !query || item.name.toLowerCase().includes(query);
+      return categoryMatches && searchMatches;
+    });
+  }, [items, search, activeCategory]);
+
+  const expiringSoon = items.filter((item) => daysUntil(item.expiry) >= 0 && daysUntil(item.expiry) <= 7).length;
+
+  const changeQuantity = (id: string, delta: number) => {
+    setItems((current) =>
+      current
+        .map((item) => (item.id === id ? { ...item, quantity: Math.max(0, item.quantity + delta) } : item))
+        .filter((item) => item.quantity > 0),
+    );
+  };
+
+  const changeItemName = (value: string) => {
+    setName(value);
+    if (!unitTouched) setUnit(suggestedUnitsFor(value)[0]);
+  };
+
+  const changeDraftIngredientName = (value: string) => {
+    setDraftIngredientName(value);
+    if (!draftUnitTouched) setDraftIngredientUnit(suggestedUnitsFor(value)[0]);
+  };
+
+  const changeDraftIngredientUnit = (value: string) => {
+    setDraftIngredientUnit(value);
+    setDraftUnitTouched(true);
+  };
+
+  const addItem = () => {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      Alert.alert('Item name required', 'Enter a name for the pantry item.');
+      return;
+    }
+    const nextQuantity = Number(quantity);
+    if (!Number.isFinite(nextQuantity) || nextQuantity <= 0) {
+      Alert.alert('Quantity required', 'Enter a quantity greater than 0.');
+      return;
+    }
+    const updatedItem: PantryItem = {
+        id: editingItemId ?? `${Date.now()}`,
+        name: cleanName,
+        quantity: nextQuantity,
+        unit: unit.trim() || 'pcs',
+        size: size.trim() || undefined,
+        barcode: barcode.trim() || undefined,
+        category,
+        expiry,
+        emoji: categoryIcons[category],
+      };
+    setItems((current) =>
+      editingItemId
+        ? current.map((item) => (item.id === editingItemId ? updatedItem : item))
+        : [...current, updatedItem],
+    );
+    setName('');
+    setQuantity('1');
+    setUnit('pcs');
+    setUnitTouched(false);
+    setSize('');
+    setBarcode('');
+    setEditingItemId(null);
+    setModalVisible(false);
+  };
+
+  const openAddItem = () => {
+    setEditingItemId(null);
+    setName('');
+    setQuantity('1');
+    setUnit('pcs');
+    setUnitTouched(false);
+    setSize('');
+    setBarcode('');
+    setCategory('Pantry');
+    setExpiry(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
+    setModalVisible(true);
+  };
+
+  const openEditItem = (item: PantryItem) => {
+    setEditingItemId(item.id);
+    setName(item.name);
+    setQuantity(`${item.quantity}`);
+    setUnit(item.unit);
+    setUnitTouched(true);
+    setSize(item.size ?? '');
+    setBarcode(item.barcode ?? '');
+    setCategory(item.category);
+    setExpiry(item.expiry);
+    setModalVisible(true);
+  };
+
+  const openScanner = async () => {
+    scanInProgress.current = false;
+    if (!cameraPermission?.granted) {
+      const permission = await requestCameraPermission();
+      if (!permission.granted) {
+        Alert.alert('Camera access needed', 'Allow camera access to scan product barcodes.');
+        return;
+      }
+    }
+    setScannerVisible(true);
+  };
+
+  const handleBarcodeScanned = async ({ data }: BarcodeScanningResult) => {
+    if (scanInProgress.current) return;
+    scanInProgress.current = true;
+    setScannerVisible(false);
+    setBarcode(data);
+    setLookupLoading(true);
+
+    try {
+      const response = await fetch(
+        `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(data)}.json?fields=product_name,product_name_en,quantity,brands`,
+      );
+      if (!response.ok) throw new Error(`Product lookup failed (${response.status}).`);
+
+      const result: {
+        status: number;
+        product?: {
+          product_name?: string;
+          product_name_en?: string;
+          quantity?: string;
+          brands?: string;
+        };
+      } = await response.json();
+
+      if (result.status !== 1 || !result.product) {
+        Alert.alert('Barcode captured', `No product details found for ${data}. Enter the name and size manually.`);
+        return;
+      }
+
+      const productName = result.product.product_name?.trim() || result.product.product_name_en?.trim();
+      if (productName) setName(productName);
+      if (result.product.quantity?.trim()) setSize(result.product.quantity.trim());
+      if (result.product.brands?.trim() && productName) {
+        setName(`${result.product.brands.trim()} ${productName}`);
+      }
+      setQuantity('1');
+      setUnit('packs');
+      setUnitTouched(true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Product details could not be loaded.';
+      Alert.alert('Barcode captured', `${message} The UPC is saved; enter the product name and size manually.`);
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const openAddRecipe = () => {
+    setEditingRecipeId(null);
+    setRecipeName('');
+    setRecipeServings('2');
+    setRecipeInstructions('');
+    setDraftIngredients([]);
+    setDraftIngredientName('');
+    setDraftIngredientAmount('1');
+    setDraftIngredientUnit('pcs');
+    setDraftUnitTouched(false);
+    setRecipeImportText('');
+    setRecipeImportUrl('');
+    setRecipeModalVisible(true);
+  };
+
+  const openEditRecipe = (recipe: Recipe) => {
+    setEditingRecipeId(recipe.id);
+    setRecipeName(recipe.name);
+    setRecipeServings(`${recipe.servings}`);
+    setRecipeInstructions(recipe.instructions);
+    setDraftIngredients(
+      recipe.ingredients.map((ingredient) => ({
+        id: ingredient.id,
+        name: ingredient.name,
+        amount: `${ingredient.amount}`,
+        unit: ingredient.unit,
+      })),
+    );
+    setDraftIngredientName('');
+    setDraftIngredientAmount('1');
+    setDraftIngredientUnit('pcs');
+    setDraftUnitTouched(true);
+    setRecipeImportText('');
+    setRecipeImportUrl(recipe.sourceUrl ?? '');
+    setRecipeModalVisible(true);
+  };
+
+  const addDraftIngredient = () => {
+    const cleanName = draftIngredientName.trim();
+    const amount = Number(draftIngredientAmount);
+    if (!cleanName || !Number.isFinite(amount) || amount <= 0) {
+      Alert.alert('Ingredient details needed', 'Enter an ingredient name and an amount greater than 0.');
+      return;
+    }
+    const cleanUnit = draftIngredientUnit.trim() || 'pcs';
+    setDraftIngredients((current) => {
+      const existing = current.find(
+        (ingredient) =>
+          ingredientNamesMatch(ingredient.name, cleanName) &&
+          normalizeIngredientName(ingredient.unit) === normalizeIngredientName(cleanUnit),
+      );
+      return existing
+        ? current.map((ingredient) =>
+            ingredient.id === existing.id
+              ? { ...ingredient, amount: `${Number(ingredient.amount) + amount}` }
+              : ingredient,
+          )
+        : [
+            ...current,
+            {
+              id: `${Date.now()}-${current.length}`,
+              name: cleanName,
+              amount: `${amount}`,
+              unit: cleanUnit,
+            },
+          ];
+    });
+    setDraftIngredientName('');
+    setDraftIngredientAmount('1');
+    setDraftIngredientUnit('pcs');
+    setDraftUnitTouched(false);
+  };
+
+  const applyImportedRecipe = (text: string, sourceUrl = '') => {
+    const imported = parseRecipeText(text);
+    if (imported.ingredients.length === 0) {
+      Alert.alert('No ingredients found', 'Paste the recipe text with an Ingredients section and try again.');
+      return false;
+    }
+    if (imported.name) setRecipeName(imported.name);
+    setRecipeServings(imported.servings);
+    if (imported.instructions) setRecipeInstructions(imported.instructions);
+    setDraftIngredients(
+      imported.ingredients.map((ingredient, index) => ({
+        id: `${Date.now()}-${index}`,
+        name: ingredient.name,
+        amount: `${ingredient.amount}`,
+        unit: ingredient.unit,
+      })),
+    );
+    setDraftUnitTouched(true);
+    if (sourceUrl) setRecipeImportUrl(sourceUrl);
+    Alert.alert('Recipe imported', `Found ${imported.ingredients.length} ingredient${imported.ingredients.length === 1 ? '' : 's'}. Review the amounts before saving.`);
+    return true;
+  };
+
+  const importRecipeText = () => {
+    applyImportedRecipe(recipeImportText);
+  };
+
+  const importRecipeUrl = async () => {
+    let url: URL;
+    try {
+      url = new URL(recipeImportUrl.trim());
+    } catch {
+      Alert.alert('Enter a valid URL', 'Paste a recipe webpage URL starting with https://.');
+      return;
+    }
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      Alert.alert('Unsupported URL', 'Recipe links must use http or https.');
+      return;
+    }
+
+    setRecipeImportLoading(true);
+    try {
+      const response = await fetch(url.toString());
+      if (!response.ok) throw new Error(`The recipe page returned ${response.status}.`);
+      const pageText = await response.text();
+      applyImportedRecipe(pageText, url.toString());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The recipe page could not be loaded.';
+      Alert.alert('Could not import recipe', `${message} Some websites block app imports; copy the recipe text and paste it above instead.`);
+    } finally {
+      setRecipeImportLoading(false);
+    }
+  };
+
+  const saveRecipe = () => {
+    const cleanName = recipeName.trim();
+    const servings = Number(recipeServings);
+    const ingredients = draftIngredients.map((ingredient) => ({
+      id: ingredient.id,
+      name: ingredient.name.trim(),
+      amount: Number(ingredient.amount),
+      unit: ingredient.unit.trim() || 'pcs',
+    }));
+    if (!cleanName) {
+      Alert.alert('Recipe name required', 'Enter a name for this recipe.');
+      return;
+    }
+    if (!Number.isFinite(servings) || servings <= 0) {
+      Alert.alert('Servings required', 'Enter a number of servings greater than 0.');
+      return;
+    }
+    if (ingredients.length === 0 || ingredients.some((ingredient) => !ingredient.name || !Number.isFinite(ingredient.amount) || ingredient.amount <= 0)) {
+      Alert.alert('Ingredients required', 'Add at least one ingredient with a valid amount.');
+      return;
+    }
+
+    const savedRecipe: Recipe = {
+      id: editingRecipeId ?? `${Date.now()}`,
+      name: cleanName,
+      servings,
+      instructions: recipeInstructions.trim(),
+      ingredients,
+      sourceUrl: recipeImportUrl.trim() || undefined,
+    };
+    setRecipes((current) =>
+      editingRecipeId
+        ? current.map((recipe) => (recipe.id === editingRecipeId ? savedRecipe : recipe))
+        : [...current, savedRecipe],
+    );
+    setRecipeModalVisible(false);
+  };
+
+  const findPantryIngredient = (ingredient: RecipeIngredient) =>
+    items.find((item) => ingredientNamesMatch(item.name, ingredient.name));
+
+  const ingredientStatus = (ingredient: RecipeIngredient) => {
+    const item = findPantryIngredient(ingredient);
+    if (!item) return 'Not in pantry';
+    const available = pantryAmountInUnit(item, ingredient.unit);
+    if (available === null) return `Can't compare · have ${item.quantity} ${item.unit}`;
+    const remaining = available - ingredient.amount;
+    return remaining >= 0
+      ? `Have ${formatAmount(available)} ${ingredient.unit}`
+      : `Need ${formatAmount(Math.abs(remaining))} more ${ingredient.unit}`;
+  };
+
+  const addMissingToShoppingList = (recipe: Recipe) => {
+    let addedCount = 0;
+    for (const ingredient of recipe.ingredients) {
+      const item = findPantryIngredient(ingredient);
+      const available = item ? pantryAmountInUnit(item, ingredient.unit) : null;
+      const missing = available === null
+        ? ingredient.amount
+        : Math.max(0, ingredient.amount - available);
+      if (missing <= 0) continue;
+      addedCount += 1;
+      const id = `${recipe.id}:${ingredient.id}:missing`;
+      setShoppingEntries((current) => {
+        const existing = current.find((entry) => entry.id === id);
+        if (existing) {
+          return current.map((entry) =>
+            entry.id === id
+              ? { ...entry, quantity: Math.max(entry.quantity, missing), checked: false }
+              : entry,
+          );
+        }
+        return [
+          ...current,
+          {
+            id,
+            recipeId: recipe.id,
+            recipeName: recipe.name,
+            ingredientName: ingredient.name,
+            quantity: missing,
+            unit: ingredient.unit,
+            kind: 'missing',
+            checked: false,
+          },
+        ];
+      });
+    }
+    Alert.alert(
+      addedCount ? 'Shopping list updated' : 'You have what you need',
+      addedCount
+        ? `Added ${addedCount} missing ingredient${addedCount === 1 ? '' : 's'} for ${recipe.name}.`
+        : `All matching ingredients for ${recipe.name} are in your pantry.`,
+    );
+  };
+
+  const addUsedIngredientsToShoppingList = (recipe: Recipe) => {
+    for (const ingredient of recipe.ingredients) {
+      const restockId = `${recipe.id}:${ingredient.id}:restock`;
+      const missingId = `${recipe.id}:${ingredient.id}:missing`;
+      setShoppingEntries((current) => {
+        const plannedMissing = current.find((entry) => entry.id === missingId);
+        const existingRestock = current.find((entry) => entry.id === restockId);
+        const restockQuantity = Math.max(
+          plannedMissing?.quantity ?? 0,
+          (existingRestock?.quantity ?? 0) + ingredient.amount,
+        );
+        const restockEntry: ShoppingEntry = {
+            id: restockId,
+            recipeId: recipe.id,
+            recipeName: recipe.name,
+            ingredientName: ingredient.name,
+            quantity: restockQuantity,
+            unit: ingredient.unit,
+            kind: 'restock',
+            checked: false,
+          };
+        const withoutPreviousEntries = current.filter(
+          (entry) => entry.id !== missingId && entry.id !== restockId,
+        );
+        return [...withoutPreviousEntries, restockEntry];
+      });
+    }
+  };
+
+  const cookRecipe = (recipe: Recipe) => {
+    const usage = new Map<string, { amount: number; unit: string }>();
+    let unchanged = 0;
+    for (const ingredient of recipe.ingredients) {
+      const item = findPantryIngredient(ingredient);
+      const stockAmount = item
+        ? ingredientAmountInStockUnits(item, ingredient.amount, ingredient.unit)
+        : null;
+      if (!item || stockAmount === null) {
+        unchanged += 1;
+        continue;
+      }
+      const currentUsage = usage.get(item.id);
+      usage.set(item.id, {
+        amount: (currentUsage?.amount ?? 0) + stockAmount,
+        unit: item.unit,
+      });
+    }
+
+    setItems((current) =>
+      current
+        .map((item) => {
+          const used = usage.get(item.id);
+          return used ? { ...item, quantity: Math.max(0, item.quantity - used.amount) } : item;
+        })
+        .filter((item) => item.quantity > 0),
+    );
+    addUsedIngredientsToShoppingList(recipe);
+    const detail = unchanged
+      ? ` ${unchanged} ingredient${unchanged === 1 ? '' : 's'} without a matching pantry item and unit were left unchanged.`
+      : '';
+    Alert.alert('Recipe cooked', `Pantry quantities were updated for ${recipe.name}.${detail}`);
+  };
+
+  const removeItem = (item: PantryItem) => {
+    Alert.alert('Remove item', `Remove ${item.name} from your pantry?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          setItems((current) => current.filter((entry) => entry.id !== item.id));
+          setModalVisible(false);
+          setEditingItemId(null);
+        },
+      },
+    ]);
+  };
+
+  const toggleShoppingEntry = (id: string) => {
+    setShoppingEntries((current) =>
+      current.map((entry) => entry.id === id ? { ...entry, checked: !entry.checked } : entry),
+    );
+  };
+
+  const removeShoppingEntry = (id: string) => {
+    setShoppingEntries((current) => current.filter((entry) => entry.id !== id));
+  };
+
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        <StatusBar style="dark" />
+        <View style={styles.header}>
+          <View>
+            <Text style={styles.kicker}>MY PANTRY</Text>
+            <Text style={styles.title}>Good morning</Text>
+          </View>
+          <Pressable style={styles.avatar} onPress={() => Alert.alert('Profile', 'Pantry for Alex')}>
+            <Text style={styles.avatarText}>A</Text>
+          </Pressable>
+        </View>
+
+        {activeTab === 'Inventory' ? (
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            <View style={styles.summaryRow}>
+              <View style={styles.summaryCard}>
+                <Text style={styles.summaryIcon}>▦</Text>
+                <Text style={styles.summaryValue}>{items.length}</Text>
+                <Text style={styles.summaryLabel}>Items</Text>
+              </View>
+              <View style={[styles.summaryCard, styles.summaryCardWarm]}>
+                <Text style={styles.summaryIcon}>◷</Text>
+                <Text style={styles.summaryValue}>{expiringSoon}</Text>
+                <Text style={styles.summaryLabel}>Expiring soon</Text>
+              </View>
+            </View>
+
+            <View style={styles.searchWrap}>
+              <Text style={styles.searchIcon}>⌕</Text>
+              <TextInput
+                value={search}
+                onChangeText={setSearch}
+                placeholder="Search your pantry"
+                placeholderTextColor="#9A9A91"
+                style={styles.searchInput}
+              />
+              {search.length > 0 && (
+                <Pressable onPress={() => setSearch('')} hitSlop={10}>
+                  <Text style={styles.clearSearch}>×</Text>
+                </Pressable>
+              )}
+            </View>
+
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categories}>
+              {(['All', 'Pantry', 'Fridge', 'Freezer'] as const).map((itemCategory) => (
+                <Pressable
+                  key={itemCategory}
+                  style={[styles.categoryChip, activeCategory === itemCategory && styles.categoryChipActive]}
+                  onPress={() => setActiveCategory(itemCategory)}
+                >
+                  <Text style={[styles.categoryText, activeCategory === itemCategory && styles.categoryTextActive]}>
+                    {itemCategory === 'All' ? 'All items' : `${categoryIcons[itemCategory]}  ${itemCategory}`}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>{activeCategory === 'All' ? 'All items' : activeCategory}</Text>
+              <Text style={styles.itemCount}>{filteredItems.length} items</Text>
+            </View>
+
+            {filteredItems.map((item) => {
+              const days = daysUntil(item.expiry);
+              const urgent = days <= 7;
+              const displayedQuantity = displayInventoryQuantity(item);
+              return (
+                <View key={item.id} style={styles.itemCard}>
+                  <View style={[styles.itemEmoji, urgent && styles.itemEmojiUrgent]}>
+                    <Text style={styles.emojiText}>{item.emoji}</Text>
+                  </View>
+                  <Pressable style={styles.itemInfo} onPress={() => openEditItem(item)}>
+                    <View style={styles.itemNameRow}>
+                      <Text style={styles.itemName}>{item.name}</Text>
+                      <Text style={styles.editLabel}>Edit</Text>
+                    </View>
+                    <View style={styles.itemMeta}>
+                      <View style={[styles.metaDot, urgent ? styles.metaDotWarm : styles.metaDotGreen]} />
+                      <Text style={[styles.expiryText, urgent && styles.expiryTextWarm]}>
+                        {item.size ? `${item.size} · ` : ''}{expiryLabel(item.expiry)}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  <View style={styles.quantityControl}>
+                    <Pressable style={styles.quantityButton} onPress={() => changeQuantity(item.id, -1)}>
+                      <Text style={styles.quantityButtonText}>−</Text>
+                    </Pressable>
+                    <View style={styles.quantityValue}>
+                      <Text style={styles.quantityNumber}>{displayedQuantity.quantity}</Text>
+                      <Text style={styles.quantityUnit}>{displayedQuantity.unit}</Text>
+                    </View>
+                    <Pressable style={styles.quantityButton} onPress={() => changeQuantity(item.id, 1)}>
+                      <Text style={styles.quantityButtonText}>+</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })}
+
+            {filteredItems.length === 0 && (
+              <View style={styles.emptyState}>
+                <Text style={styles.emptyEmoji}>🧺</Text>
+                <Text style={styles.emptyTitle}>Nothing here yet</Text>
+                <Text style={styles.emptyText}>Add an item or try a different search.</Text>
+              </View>
+            )}
+          </ScrollView>
+        ) : activeTab === 'Recipes' ? (
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Your recipes</Text>
+              <Text style={styles.itemCount}>{recipes.length} recipes</Text>
+            </View>
+            <Text style={styles.recipeIntro}>See what you can make with the ingredients in your pantry.</Text>
+            {recipes.map((recipe) => (
+              <View key={recipe.id} style={styles.recipeCard}>
+                <View style={styles.recipeHeader}>
+                  <View style={styles.recipeHeading}>
+                    <Text style={styles.recipeName}>{recipe.name}</Text>
+                    <Text style={styles.recipeServings}>Makes {recipe.servings} servings</Text>
+                  </View>
+                  <Pressable style={styles.recipeEditButton} onPress={() => openEditRecipe(recipe)}>
+                    <Text style={styles.recipeEditText}>Edit</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.ingredientHeading}>INGREDIENTS ON HAND</Text>
+                {recipe.ingredients.map((ingredient) => {
+                  const status = ingredientStatus(ingredient);
+                  const available = status.startsWith('Have ');
+                  return (
+                    <View key={ingredient.id} style={styles.recipeIngredient}>
+                      <View style={styles.recipeIngredientCopy}>
+                        <Text style={styles.recipeIngredientName}>
+                          {ingredient.amount} {ingredient.unit} {ingredient.name}
+                        </Text>
+                        <Text style={[styles.recipeIngredientStatus, available ? styles.statusAvailable : styles.statusMissing]}>
+                          {status}
+                        </Text>
+                      </View>
+                      <Text style={[styles.statusMark, available ? styles.statusAvailable : styles.statusMissing]}>
+                        {available ? '✓' : '·'}
+                      </Text>
+                    </View>
+                  );
+                })}
+                {recipe.instructions ? (
+                  <Text style={styles.recipeInstructions} numberOfLines={3}>{recipe.instructions}</Text>
+                ) : null}
+                {recipe.sourceUrl ? <Text style={styles.recipeSource}>Imported from a recipe webpage</Text> : null}
+                <Pressable style={styles.missingButton} onPress={() => addMissingToShoppingList(recipe)}>
+                  <Text style={styles.missingButtonText}>Add missing to shopping list</Text>
+                </Pressable>
+                <Pressable style={styles.cookButton} onPress={() => cookRecipe(recipe)}>
+                  <Text style={styles.cookButtonText}>Bake / cook</Text>
+                </Pressable>
+              </View>
+            ))}
+            {recipes.length === 0 && (
+              <View style={styles.emptyState}>
+                <Text style={styles.emptyEmoji}>📖</Text>
+                <Text style={styles.emptyTitle}>No recipes yet</Text>
+                <Text style={styles.emptyText}>Add a recipe to compare its ingredients with your pantry.</Text>
+              </View>
+            )}
+          </ScrollView>
+        ) : (
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Shopping list</Text>
+              <Text style={styles.itemCount}>{shoppingEntries.filter((entry) => !entry.checked).length} to get</Text>
+            </View>
+            <Text style={styles.recipeIntro}>Missing recipe ingredients and items to restock after cooking.</Text>
+            {shoppingEntries.map((entry) => (
+              <View key={entry.id} style={[styles.shoppingCard, entry.checked && styles.shoppingCardChecked]}>
+                <Pressable
+                  style={[styles.shoppingCheck, entry.checked && styles.shoppingCheckActive]}
+                  onPress={() => toggleShoppingEntry(entry.id)}
+                  accessibilityLabel={entry.checked ? `Mark ${entry.ingredientName} as needed` : `Mark ${entry.ingredientName} as purchased`}
+                >
+                  <Text style={styles.shoppingCheckText}>{entry.checked ? '✓' : ''}</Text>
+                </Pressable>
+                <View style={styles.shoppingItemCopy}>
+                  <Text style={[styles.shoppingItemName, entry.checked && styles.shoppingItemNameChecked]}>
+                    {entry.quantity} {entry.unit} {entry.ingredientName}
+                  </Text>
+                  <Text style={styles.shoppingItemSource}>
+                    {entry.kind === 'missing' ? 'Needed for' : 'Restock after'} {entry.recipeName}
+                  </Text>
+                </View>
+                <Pressable onPress={() => removeShoppingEntry(entry.id)} accessibilityLabel={`Remove ${entry.ingredientName} from shopping list`}>
+                  <Text style={styles.shoppingRemove}>×</Text>
+                </Pressable>
+              </View>
+            ))}
+            {shoppingEntries.length === 0 && (
+              <View style={styles.emptyState}>
+                <Text style={styles.emptyEmoji}>🛒</Text>
+                <Text style={styles.emptyTitle}>Your list is clear</Text>
+                <Text style={styles.emptyText}>Check a recipe to add what’s missing, or cook one to add ingredients to restock.</Text>
+              </View>
+            )}
+          </ScrollView>
+        )}
+
+        {activeTab !== 'Shopping' && (
+          <Pressable
+            style={styles.fab}
+            onPress={activeTab === 'Recipes' ? openAddRecipe : openAddItem}
+            accessibilityLabel={activeTab === 'Recipes' ? 'Add recipe' : 'Add pantry item'}
+          >
+            <Text style={styles.fabText}>+</Text>
+          </Pressable>
+        )}
+
+        <View style={styles.tabBar}>
+          <Pressable style={styles.tab} onPress={() => setActiveTab('Inventory')}>
+            <Text style={[styles.tabIcon, activeTab === 'Inventory' && styles.tabIconActive]}>▦</Text>
+            <Text style={[styles.tabText, activeTab === 'Inventory' && styles.tabTextActive]}>Inventory</Text>
+          </Pressable>
+          <Pressable style={styles.tab} onPress={() => setActiveTab('Recipes')}>
+            <Text style={[styles.tabIcon, activeTab === 'Recipes' && styles.tabIconActive]}>♨</Text>
+            <Text style={[styles.tabText, activeTab === 'Recipes' && styles.tabTextActive]}>Recipes</Text>
+          </Pressable>
+          <Pressable style={styles.tab} onPress={() => setActiveTab('Shopping')}>
+            <Text style={[styles.tabIcon, activeTab === 'Shopping' && styles.tabIconActive]}>◫</Text>
+            <Text style={[styles.tabText, activeTab === 'Shopping' && styles.tabTextActive]}>Shopping</Text>
+          </Pressable>
+        </View>
+
+        <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
+          <Pressable style={styles.modalBackdrop} onPress={() => setModalVisible(false)}>
+            <Pressable style={styles.modalSheet} onPress={() => undefined}>
+              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+                <View style={styles.modalHandle} />
+                <Text style={styles.modalTitle}>{editingItemId ? 'Edit pantry item' : 'Add pantry item'}</Text>
+
+                <Pressable style={styles.scanButton} onPress={openScanner} disabled={lookupLoading}>
+                  <Text style={styles.scanButtonIcon}>▦</Text>
+                  <Text style={styles.scanButtonText}>
+                    {lookupLoading ? 'Looking up product…' : barcode ? 'Scan another barcode' : 'Scan UPC / barcode'}
+                  </Text>
+                </Pressable>
+
+                {barcode ? <Text style={styles.barcodeLabel}>Barcode: {barcode}</Text> : null}
+
+                <Text style={styles.fieldLabel}>Item name</Text>
+                <TextInput value={name} onChangeText={changeItemName} placeholder="e.g. Almond milk" placeholderTextColor="#A2A298" style={styles.field} />
+
+                <Text style={styles.fieldLabel}>Quantity in pantry</Text>
+                <TextInput value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" style={styles.field} />
+
+                <Text style={styles.fieldLabel}>Unit</Text>
+                <UnitSelector value={unit} onChange={(value) => { setUnit(value); setUnitTouched(true); }} suggested={suggestedUnitsFor(name)} />
+                <Text style={styles.importHint}>For cartons or bottles, add the amount inside one package so recipe quantities can be compared.</Text>
+
+                <Text style={styles.fieldLabel}>Package size (optional)</Text>
+                <TextInput value={size} onChangeText={setSize} placeholder="e.g. 1 L or 500 g" placeholderTextColor="#A2A298" style={styles.field} />
+
+                <Text style={styles.fieldLabel}>Storage</Text>
+                <View style={styles.modalCategories}>
+                  {(['Pantry', 'Fridge', 'Freezer'] as Category[]).map((entry) => (
+                    <Pressable
+                      key={entry}
+                      style={[styles.modalCategory, category === entry && styles.modalCategoryActive]}
+                      onPress={() => setCategory(entry)}
+                    >
+                      <Text>{categoryIcons[entry]}</Text>
+                      <Text style={[styles.modalCategoryText, category === entry && styles.modalCategoryTextActive]}>{entry}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <Text style={styles.fieldLabel}>Expiry date</Text>
+                <TextInput value={expiry} onChangeText={setExpiry} placeholder="YYYY-MM-DD" placeholderTextColor="#A2A298" style={styles.field} />
+
+                <Pressable style={styles.addButton} onPress={addItem}>
+                  <Text style={styles.addButtonText}>{editingItemId ? 'Save changes' : 'Add item'}</Text>
+                </Pressable>
+                {editingItemId ? (
+                  <Pressable
+                    style={styles.removeItemButton}
+                    onPress={() => {
+                      const item = items.find((entry) => entry.id === editingItemId);
+                      if (item) removeItem(item);
+                    }}
+                  >
+                    <Text style={styles.removeItemText}>Remove item</Text>
+                  </Pressable>
+                ) : null}
+              </ScrollView>
+            </Pressable>
+          </Pressable>
+        </Modal>
+
+        <Modal visible={recipeModalVisible} animationType="slide" transparent onRequestClose={() => setRecipeModalVisible(false)}>
+          <Pressable style={styles.modalBackdrop} onPress={() => setRecipeModalVisible(false)}>
+            <Pressable style={styles.recipeModalSheet} onPress={() => undefined}>
+              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+                <View style={styles.modalHandle} />
+                <Text style={styles.modalTitle}>{editingRecipeId ? 'Edit recipe' : 'Add a recipe'}</Text>
+
+                <Text style={styles.fieldLabel}>Paste recipe text</Text>
+                <TextInput
+                  value={recipeImportText}
+                  onChangeText={setRecipeImportText}
+                  placeholder={'Recipe name\nIngredients:\n2 cups flour\n1 egg\n\nInstructions:\n...'}
+                  placeholderTextColor="#A2A298"
+                  style={[styles.field, styles.importTextField]}
+                  multiline
+                  textAlignVertical="top"
+                />
+                <Pressable style={styles.importButton} onPress={importRecipeText}>
+                  <Text style={styles.importButtonText}>Read pasted recipe</Text>
+                </Pressable>
+
+                <Text style={styles.fieldLabel}>Or import a recipe webpage</Text>
+                <View style={styles.fieldRow}>
+                  <View style={styles.ingredientNameField}>
+                    <TextInput
+                      value={recipeImportUrl}
+                      onChangeText={setRecipeImportUrl}
+                      placeholder="https://..."
+                      placeholderTextColor="#A2A298"
+                      keyboardType="url"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={styles.field}
+                    />
+                  </View>
+                  <Pressable style={[styles.addIngredientButton, recipeImportLoading && styles.disabledButton]} onPress={importRecipeUrl} disabled={recipeImportLoading}>
+                    <Text style={styles.addIngredientText}>{recipeImportLoading ? '...' : 'Import'}</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.importHint}>Webpage import depends on the site allowing access. If it fails, copy and paste the recipe text above.</Text>
+
+                <Text style={styles.fieldLabel}>Recipe name</Text>
+                <TextInput value={recipeName} onChangeText={setRecipeName} placeholder="e.g. Berry breakfast bowl" placeholderTextColor="#A2A298" style={styles.field} />
+
+                <Text style={styles.fieldLabel}>Servings</Text>
+                <TextInput value={recipeServings} onChangeText={setRecipeServings} keyboardType="decimal-pad" style={styles.field} />
+
+                <Text style={styles.fieldLabel}>Ingredients</Text>
+                {draftIngredients.map((ingredient) => (
+                  <View key={ingredient.id} style={styles.draftIngredient}>
+                    <Text style={styles.draftIngredientText}>
+                      {ingredient.amount} {ingredient.unit} {ingredient.name}
+                    </Text>
+                    <Pressable onPress={() => setDraftIngredients((current) => current.filter((entry) => entry.id !== ingredient.id))}>
+                      <Text style={styles.removeIngredientText}>×</Text>
+                    </Pressable>
+                  </View>
+                ))}
+                <View style={styles.fieldRow}>
+                  <View style={styles.ingredientNameField}>
+                    <TextInput
+                      value={draftIngredientName}
+                      onChangeText={changeDraftIngredientName}
+                      placeholder="Ingredient name"
+                      placeholderTextColor="#A2A298"
+                      style={styles.field}
+                    />
+                  </View>
+                </View>
+                <View style={[styles.fieldRow, styles.ingredientInputRow]}>
+                  <View style={styles.ingredientAmountField}>
+                    <TextInput
+                      value={draftIngredientAmount}
+                      onChangeText={setDraftIngredientAmount}
+                      keyboardType="decimal-pad"
+                      placeholder="Amount"
+                      placeholderTextColor="#A2A298"
+                      style={styles.field}
+                    />
+                  </View>
+                  <Pressable style={styles.addIngredientButton} onPress={addDraftIngredient}>
+                    <Text style={styles.addIngredientText}>Add</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.fieldLabel}>Ingredient unit</Text>
+                <UnitSelector
+                  value={draftIngredientUnit}
+                  onChange={changeDraftIngredientUnit}
+                  suggested={suggestedUnitsFor(draftIngredientName)}
+                />
+
+                <Text style={styles.fieldLabel}>Instructions (optional)</Text>
+                <TextInput
+                  value={recipeInstructions}
+                  onChangeText={setRecipeInstructions}
+                  placeholder="How to make it"
+                  placeholderTextColor="#A2A298"
+                  style={[styles.field, styles.instructionsField]}
+                  multiline
+                  textAlignVertical="top"
+                />
+                <Pressable style={styles.addButton} onPress={saveRecipe}>
+                  <Text style={styles.addButtonText}>{editingRecipeId ? 'Save recipe' : 'Add recipe'}</Text>
+                </Pressable>
+              </ScrollView>
+            </Pressable>
+          </Pressable>
+        </Modal>
+
+        <Modal visible={scannerVisible} animationType="slide" onRequestClose={() => setScannerVisible(false)}>
+          <View style={styles.scanner}>
+            <CameraView
+              style={StyleSheet.absoluteFill}
+              facing="back"
+              barcodeScannerSettings={{ barcodeTypes: ['upc_a', 'upc_e', 'ean13', 'ean8'] }}
+              onBarcodeScanned={handleBarcodeScanned}
+            />
+            <View style={styles.scannerHeader}>
+              <Pressable style={styles.scannerClose} onPress={() => setScannerVisible(false)}>
+                <Text style={styles.scannerCloseText}>×</Text>
+              </Pressable>
+              <Text style={styles.scannerTitle}>Scan a barcode</Text>
+              <Text style={styles.scannerHint}>Line up the barcode inside the frame</Text>
+            </View>
+            <View pointerEvents="none" style={styles.scannerFrameWrap}>
+              <View style={styles.scannerFrame} />
+            </View>
+            <View style={styles.scannerFooter}>
+              <Text style={styles.scannerFooterText}>UPC-A · UPC-E · EAN-13 · EAN-8</Text>
+            </View>
+          </View>
+        </Modal>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  safe: { flex: 1, backgroundColor: '#F7F7F2' },
+  header: { height: 96, paddingHorizontal: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  kicker: { color: '#9A9A91', fontSize: 11, fontWeight: '800', letterSpacing: 1.8, marginBottom: 4 },
+  title: { color: '#1E1F1A', fontSize: 28, fontWeight: '800', letterSpacing: -0.7 },
+  avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#E8CFC2', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF' },
+  avatarText: { color: '#5A3829', fontSize: 17, fontWeight: '800' },
+  content: { paddingHorizontal: 20, paddingBottom: 150 },
+  summaryRow: { flexDirection: 'row', gap: 12, marginBottom: 18 },
+  summaryCard: { flex: 1, height: 112, borderRadius: 20, backgroundColor: '#E3EDD8', padding: 14 },
+  summaryCardWarm: { backgroundColor: '#F1DFC7' },
+  summaryIcon: { position: 'absolute', right: 14, top: 12, color: '#738263', fontSize: 18 },
+  summaryValue: { color: '#1E1F1A', fontSize: 31, fontWeight: '800', marginTop: 28 },
+  summaryLabel: { color: '#65685C', fontSize: 13, fontWeight: '700', marginTop: 2 },
+  searchWrap: { height: 54, borderRadius: 16, backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, borderWidth: 1, borderColor: '#EBEBE5' },
+  searchIcon: { color: '#77786F', fontSize: 23, marginRight: 8, marginTop: -3 },
+  searchInput: { flex: 1, color: '#1E1F1A', fontSize: 15 },
+  clearSearch: { color: '#77786F', fontSize: 24 },
+  categories: { gap: 8, paddingVertical: 16 },
+  categoryChip: { height: 38, borderRadius: 19, backgroundColor: '#FFFFFF', paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#E6E6DF' },
+  categoryChipActive: { backgroundColor: '#263B2B', borderColor: '#263B2B' },
+  categoryText: { color: '#66685F', fontSize: 13, fontWeight: '700' },
+  categoryTextActive: { color: '#FFFFFF' },
+  sectionHeader: { height: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sectionTitle: { color: '#24251F', fontSize: 19, fontWeight: '800' },
+  itemCount: { color: '#9A9A91', fontSize: 12, fontWeight: '700' },
+  itemCard: { minHeight: 86, borderRadius: 18, backgroundColor: '#FFFFFF', marginBottom: 10, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#EFEFE8' },
+  itemEmoji: { width: 58, height: 58, borderRadius: 16, backgroundColor: '#EFF3E9', alignItems: 'center', justifyContent: 'center' },
+  itemEmojiUrgent: { backgroundColor: '#F8EADF' },
+  emojiText: { fontSize: 28 },
+  itemInfo: { flex: 1, marginLeft: 12, marginRight: 6 },
+  itemNameRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 7 },
+  itemName: { color: '#24251F', fontSize: 15, fontWeight: '800', flex: 1 },
+  editLabel: { color: '#6E8061', fontSize: 11, fontWeight: '800', marginLeft: 5 },
+  itemMeta: { flexDirection: 'row', alignItems: 'center' },
+  metaDot: { width: 6, height: 6, borderRadius: 3, marginRight: 6 },
+  metaDotGreen: { backgroundColor: '#7F9A69' },
+  metaDotWarm: { backgroundColor: '#D79A58' },
+  expiryText: { color: '#85877D', fontSize: 11, fontWeight: '600' },
+  expiryTextWarm: { color: '#B66F3B' },
+  quantityControl: { flexDirection: 'row', alignItems: 'center', marginRight: 2 },
+  quantityButton: { width: 30, height: 34, borderRadius: 10, backgroundColor: '#F4F4EF', alignItems: 'center', justifyContent: 'center' },
+  quantityButtonText: { color: '#55574F', fontSize: 17, fontWeight: '700' },
+  quantityValue: { width: 42, alignItems: 'center' },
+  quantityNumber: { color: '#24251F', fontSize: 14, fontWeight: '800', lineHeight: 16 },
+  quantityUnit: { color: '#A0A196', fontSize: 9, fontWeight: '700' },
+  emptyState: { alignItems: 'center', paddingVertical: 50 },
+  emptyEmoji: { fontSize: 42, marginBottom: 12 },
+  emptyTitle: { color: '#24251F', fontSize: 18, fontWeight: '800' },
+  emptyText: { color: '#8D8E84', fontSize: 13, marginTop: 6, textAlign: 'center' },
+  recipeIntro: { color: '#85877D', fontSize: 13, lineHeight: 19, marginBottom: 14 },
+  recipeCard: { borderRadius: 18, backgroundColor: '#FFFFFF', marginBottom: 12, padding: 16, borderWidth: 1, borderColor: '#EFEFE8' },
+  recipeHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 14 },
+  recipeHeading: { flex: 1, marginRight: 8 },
+  recipeName: { color: '#24251F', fontSize: 18, fontWeight: '800' },
+  recipeServings: { color: '#85877D', fontSize: 12, marginTop: 4 },
+  recipeEditButton: { backgroundColor: '#F3F4EF', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 7 },
+  recipeEditText: { color: '#52654A', fontSize: 12, fontWeight: '800' },
+  ingredientHeading: { color: '#98998F', fontSize: 10, letterSpacing: 1, fontWeight: '800', marginBottom: 5 },
+  recipeIngredient: { minHeight: 44, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#F1F1EC', paddingVertical: 7 },
+  recipeIngredientCopy: { flex: 1 },
+  recipeIngredientName: { color: '#33352E', fontSize: 13, fontWeight: '700' },
+  recipeIngredientStatus: { fontSize: 11, marginTop: 3 },
+  statusMark: { fontSize: 18, fontWeight: '800', marginLeft: 8 },
+  statusAvailable: { color: '#66814F' },
+  statusMissing: { color: '#B66F3B' },
+  recipeInstructions: { color: '#77796F', fontSize: 12, lineHeight: 18, marginTop: 12 },
+  recipeSource: { color: '#8D8E84', fontSize: 11, marginTop: 8 },
+  missingButton: { height: 42, borderRadius: 13, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center', marginTop: 12 },
+  missingButtonText: { color: '#263B2B', fontSize: 13, fontWeight: '800' },
+  cookButton: { height: 46, borderRadius: 13, backgroundColor: '#263B2B', alignItems: 'center', justifyContent: 'center', marginTop: 14 },
+  cookButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  shoppingCard: { minHeight: 78, borderRadius: 16, backgroundColor: '#FFFFFF', marginBottom: 9, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#EFEFE8' },
+  shoppingCardChecked: { opacity: 0.62 },
+  shoppingCheck: { width: 25, height: 25, borderRadius: 8, borderWidth: 1.5, borderColor: '#C6C9BE', alignItems: 'center', justifyContent: 'center' },
+  shoppingCheckActive: { backgroundColor: '#6D855A', borderColor: '#6D855A' },
+  shoppingCheckText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  shoppingItemCopy: { flex: 1, marginLeft: 12 },
+  shoppingItemName: { color: '#2D2F28', fontSize: 14, fontWeight: '800' },
+  shoppingItemNameChecked: { textDecorationLine: 'line-through', color: '#85877D' },
+  shoppingItemSource: { color: '#92948A', fontSize: 11, marginTop: 4 },
+  shoppingRemove: { color: '#9A9A91', fontSize: 24, paddingHorizontal: 5 },
+  shoppingEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingBottom: 120 },
+  fab: { position: 'absolute', right: 24, bottom: 90, width: 58, height: 58, borderRadius: 29, backgroundColor: '#263B2B', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 8 },
+  fabText: { color: '#FFFFFF', fontSize: 32, lineHeight: 34, marginTop: -2 },
+  tabBar: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 78, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#EFEFE8', flexDirection: 'row', paddingBottom: 8 },
+  tab: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  tabIcon: { color: '#A3A49B', fontSize: 19, marginBottom: 3 },
+  tabIconActive: { color: '#263B2B' },
+  tabText: { color: '#A3A49B', fontSize: 11, fontWeight: '700' },
+  tabTextActive: { color: '#263B2B' },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(24,28,22,0.38)', justifyContent: 'flex-end' },
+  modalSheet: { maxHeight: '90%', backgroundColor: '#FBFBF7', borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 22, paddingTop: 10, paddingBottom: 28 },
+  recipeModalSheet: { maxHeight: '90%', backgroundColor: '#FBFBF7', borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 22, paddingTop: 10, paddingBottom: 24 },
+  modalHandle: { width: 42, height: 5, borderRadius: 3, backgroundColor: '#D7D8D0', alignSelf: 'center', marginBottom: 12 },
+  modalTitle: { color: '#24251F', fontSize: 23, fontWeight: '800', marginBottom: 18 },
+  fieldLabel: { color: '#73766B', fontSize: 12, fontWeight: '800', marginBottom: 7, marginTop: 10 },
+  field: { height: 50, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E7E8E1', paddingHorizontal: 14, color: '#24251F', fontSize: 15 },
+  fieldRow: { flexDirection: 'row', gap: 12 },
+  fieldHalf: { flex: 1 },
+  unitPicker: { marginTop: 2 },
+  unitPickerLabel: { color: '#85877D', fontSize: 10, fontWeight: '700', marginBottom: 6 },
+  unitChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  allUnits: { gap: 7, paddingVertical: 8 },
+  unitChip: { minHeight: 32, borderRadius: 16, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E5E7DF', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 11 },
+  unitChipActive: { backgroundColor: '#263B2B', borderColor: '#263B2B' },
+  unitChipText: { color: '#66685F', fontSize: 12, fontWeight: '700' },
+  unitChipTextActive: { color: '#FFFFFF' },
+  modalCategories: { flexDirection: 'row', gap: 8 },
+  modalCategory: { flex: 1, height: 48, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E7E8E1', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 5 },
+  modalCategoryActive: { backgroundColor: '#E8EFDF', borderColor: '#AAB99A' },
+  modalCategoryText: { color: '#77796F', fontSize: 12, fontWeight: '700' },
+  modalCategoryTextActive: { color: '#263B2B' },
+  removeItemButton: { alignItems: 'center', paddingVertical: 14 },
+  removeItemText: { color: '#B64B3F', fontSize: 14, fontWeight: '700' },
+  draftIngredient: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#EDEEE7' },
+  draftIngredientText: { color: '#42443C', fontSize: 13, fontWeight: '600' },
+  removeIngredientText: { color: '#B64B3F', fontSize: 24, paddingHorizontal: 8 },
+  ingredientInputRow: { alignItems: 'center', marginTop: 8 },
+  ingredientNameField: { flex: 1 },
+  ingredientAmountField: { flex: 0.8 },
+  addIngredientButton: { height: 50, minWidth: 58, borderRadius: 13, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center' },
+  addIngredientText: { color: '#263B2B', fontSize: 13, fontWeight: '800' },
+  instructionsField: { height: 90, paddingTop: 13 },
+  importTextField: { height: 130, paddingTop: 12 },
+  importButton: { height: 42, borderRadius: 13, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center', marginTop: 8 },
+  importButtonText: { color: '#263B2B', fontSize: 13, fontWeight: '800' },
+  importHint: { color: '#8D8E84', fontSize: 11, lineHeight: 16, marginTop: 7 },
+  disabledButton: { opacity: 0.6 },
+  scanButton: { height: 48, borderRadius: 14, backgroundColor: '#E8EFDF', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 4 },
+  scanButtonIcon: { color: '#263B2B', fontSize: 18 },
+  scanButtonText: { color: '#263B2B', fontSize: 14, fontWeight: '800' },
+  barcodeLabel: { color: '#77796F', fontSize: 11, fontWeight: '600', marginTop: 7 },
+  scanner: { flex: 1, backgroundColor: '#111' },
+  scannerHeader: { position: 'absolute', top: 54, left: 20, right: 20, alignItems: 'center' },
+  scannerClose: { alignSelf: 'flex-start', width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center' },
+  scannerCloseText: { color: '#FFFFFF', fontSize: 30, lineHeight: 34 },
+  scannerTitle: { color: '#FFFFFF', fontSize: 23, fontWeight: '800', marginTop: 10 },
+  scannerHint: { color: '#FFFFFF', fontSize: 14, marginTop: 6 },
+  scannerFrameWrap: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
+  scannerFrame: { width: '82%', height: 170, borderColor: '#FFFFFF', borderWidth: 2, borderRadius: 18, backgroundColor: 'transparent' },
+  scannerFooter: { position: 'absolute', bottom: 60, left: 20, right: 20, alignItems: 'center' },
+  scannerFooterText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', backgroundColor: 'rgba(0,0,0,0.55)', overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 9, borderRadius: 14 },
+  addButton: { height: 54, borderRadius: 16, backgroundColor: '#263B2B', alignItems: 'center', justifyContent: 'center', marginTop: 20 },
+  addButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
 });
+
+export default function Root() {
+  return <App />;
+}

@@ -1,0 +1,30 @@
+# Pantry
+
+A React Native pantry inventory app built with Expo.
+
+## Run the app
+
+```sh
+npm install
+npm run start
+```
+
+Open the project on a device with Expo Go or use the Android/iOS scripts in `package.json`. The first barcode scan asks for camera access.
+
+## Publishing
+
+The web build is configured for Vercel in `vercel.json`. Push this project to a GitHub repository, import it in Vercel, and deploy; Vercel builds the web app into `dist` and can redeploy future pushes.
+
+The iOS bundle identifier and Android package name are both `com.dmstoler.pantry`. Store releases still require an Expo account, Apple and Google developer accounts, and EAS build/signing configuration. Complete those account and store-listing requirements before submitting builds.
+
+## Barcode scanning
+
+Use **Scan UPC / barcode** when adding an item. The scanner reads UPC-A, UPC-E, EAN-13, and EAN-8 codes, then looks up the product name and package size in the Open Food Facts database. Product lookup requires an internet connection. If no listing is available, the UPC is retained and the name and size can be entered manually.
+
+## Recipes and quantities
+
+Tap an inventory item to edit its name, quantity, unit, storage, size, expiry date, or barcode. Add recipes manually or paste a recipe with an ingredient list. Recipe webpages can also be imported when the site permits the app to fetch its structured recipe data; otherwise, paste the recipe text instead. Ingredients are parsed locally from pasted text. Recipe photos are not imported in this web/Expo Go version.
+
+The app suggests units based on the item name and offers common count, package, volume, and weight units, with a custom-unit option. For packaged goods, enter the amount in one package (for example, 1 L) so recipe amounts can be compared to the number of cartons on hand. Compatible units such as L/ml, cups/ml, and kg/g are converted automatically; weight and volume are not mixed.
+
+Select **Add missing to shopping list** to add quantities you do not have; check off or remove list entries in **Shopping**. **Bake / cook** subtracts matching recipe amounts from inventory and adds the recipe ingredients to the list as restock items. Ingredients that cannot be matched or converted are not deducted. You can also adjust inventory quantities at any time with the plus/minus controls or by editing an item.
