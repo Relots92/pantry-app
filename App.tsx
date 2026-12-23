@@ -1498,27 +1498,9 @@ function App() {
             `Loaded ${parsed.items.length} items and ${parsed.recipes.length} recipes. Check the Recipes tab.`,
           );
         };
-        const webConfirm = (globalThis as any).confirm;
-        if (typeof webConfirm === 'function') {
-          // React Native Web's Alert ignores button callbacks, so use the
-          // browser's own confirm dialog on web.
-          if (
-            webConfirm(
-              `Replace the current list with ${parsed.items.length} items and ${parsed.recipes.length} recipes from this backup?`,
-            )
-          ) {
-            applyRestore();
-          }
-        } else {
-          Alert.alert(
-            'Restore backup?',
-            `Replace the current list with ${parsed.items.length} items and ${parsed.recipes.length} recipes from this backup?`,
-            [
-              { text: 'Cancel', style: 'cancel' },
-              { text: 'Restore', onPress: applyRestore },
-            ],
-          );
-        }
+        // Selecting the file is the confirmation; browser confirm dialogs
+        // are unreliable in home-screen web apps, so restore immediately.
+        applyRestore();
       } catch (error) {
         Alert.alert(
           'Could not restore',
