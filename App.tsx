@@ -255,7 +255,20 @@ function normalizeIngredientName(name: string) {
   const normalized = name
     .toLowerCase()
     .trim()
-    .replace(/\b(?:unsalted|salted|softened|melted|large|medium|small|room temperature|room temp|sifted|divided)\b/g, ' ')
+    // Drop prep notes after a comma or in parentheses: "brown sugar, lightly packed"
+    .replace(/\([^)]*\)/g, ' ')
+    .split(',')[0]
+    // Canonical names for the same ingredient written different ways
+    .replace(/\b(?:light|dark) brown sugar\b/g, 'brown sugar')
+    .replace(/\b(?:granulated|caster|superfine) sugar\b/g, 'sugar')
+    .replace(/\bconfectioners?'? sugar\b/g, 'powdered sugar')
+    .replace(/\b(?:all purpose|all-purpose|plain|ap) flour\b/g, 'flour')
+    .replace(/\bheavy whipping cream\b/g, 'heavy cream')
+    .replace(/\bbicarbonate of soda\b/g, 'baking soda')
+    .replace(/\bcorn starch\b/g, 'cornstarch')
+    // Preparation / packing / size descriptors don't change what the item is:
+    // "lightly packed brown sugar" is brown sugar, "finely chopped onion" is onion.
+    .replace(/\b(?:unsalted|salted|softened|melted|large|medium|small|room temperature|room temp|sifted|divided|lightly|firmly|loosely|tightly|packed|heaped|heaping|level|rounded|finely|roughly|coarsely|chopped|minced|diced|sliced|grated|shredded|peeled|crushed|fresh|frozen|thawed|drained|rinsed|cooked|uncooked|raw|ripe|organic|beaten|whisked|warm|cold|hot|soft|dry|wet)\b/g, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter(Boolean)
@@ -288,10 +301,20 @@ function ingredientNamesMatch(first: string, second: string) {
 
   const extraWords = longer.filter((word) => !shorter.includes(word));
   const distinctVariants: Record<string, string[]> = {
-    milk: ['almond', 'oat', 'soy', 'coconut', 'cashew'],
-    flour: ['almond', 'coconut', 'cassava', 'rice', 'gluten', 'bread'],
-    sugar: ['brown', 'powdered', 'confectioner'],
-    oil: ['olive', 'coconut', 'sesame', 'avocado'],
+    milk: ['almond', 'oat', 'soy', 'coconut', 'cashew', 'chocolate', 'condensed', 'evaporated', 'powdered'],
+    flour: ['almond', 'coconut', 'cassava', 'rice', 'gluten', 'bread', 'cake', 'pastry', 'whole', 'wheat', 'oat', 'corn'],
+    sugar: ['brown', 'powdered'],
+    oil: ['olive', 'coconut', 'sesame', 'avocado', 'canola', 'vegetable'],
+    butter: ['peanut', 'almond', 'cocoa', 'apple'],
+    cheese: ['cream', 'cottage', 'goat', 'blue'],
+    cream: ['sour', 'ice', 'heavy', 'whipping'],
+    chocolate: ['chip', 'white', 'dark', 'milk'],
+    salt: ['garlic', 'onion'],
+    rice: ['brown', 'wild', 'jasmine', 'basmati'],
+    onion: ['green', 'spring'],
+    pepper: ['bell', 'black', 'red', 'green', 'cayenne', 'chili'],
+    vinegar: ['apple', 'balsamic', 'rice', 'white', 'red', 'wine'],
+    sauce: ['soy', 'hot', 'tomato', 'worcestershire'],
   };
   return !shorter.some((word) => distinctVariants[word]?.some((variant) => extraWords.includes(variant)));
 }
@@ -381,6 +404,23 @@ function suggestedUnitsFor(name: string) {
   return ['pcs', 'g', 'ml', 'cups'];
 }
 
+// Units for how much a recipe NEEDS, as opposed to suggestedUnitsFor above,
+// which is about how an item is packaged/stored in the pantry (bags, cartons).
+function suggestedRecipeUnitsFor(name: string) {
+  const normalized = name.toLowerCase();
+  if (/\b(egg|eggs)\b/.test(normalized)) return ['eggs', 'pcs'];
+  if (/\bbutter\b/.test(normalized)) return ['tbsp', 'cups', 'sticks', 'g', 'oz'];
+  if (/\b(salt|baking powder|baking soda|vanilla|extract|cinnamon|nutmeg|paprika|cumin|oregano|basil|thyme|yeast)\b/.test(normalized)) return ['tsp', 'tbsp', 'g'];
+  if (/\b(milk|cream|juice|broth|stock|water|buttermilk|yogurt)\b/.test(normalized)) return ['cups', 'ml', 'tbsp', 'fl oz', 'L'];
+  if (/\b(flour|sugar|cocoa|cornstarch|oats|rice|breadcrumbs|powdered)\b/.test(normalized)) return ['cups', 'tbsp', 'tsp', 'g', 'oz'];
+  if (/\b(oil|vinegar|sauce|honey|syrup|molasses)\b/.test(normalized)) return ['tbsp', 'cups', 'tsp', 'ml'];
+  if (/\bcheese\b/.test(normalized)) return ['cups', 'oz', 'g', 'tbsp'];
+  if (/\bgarlic\b/.test(normalized)) return ['cloves', 'tsp', 'pcs'];
+  if (/\b(bread|loaf)\b/.test(normalized)) return ['slices', 'cups', 'pcs'];
+  if (/\b(onion|apple|banana|tomato|lemon|lime|avocado|potato|carrot|pepper)\b/.test(normalized)) return ['pcs', 'cups', 'g', 'oz'];
+  return ['cups', 'tbsp', 'tsp', 'g', 'oz', 'pcs'];
+}
+
 function parsePackageSize(size: string | undefined) {
   if (!size) return null;
   const match = size.trim().match(/^(\d+(?:\.\d+)?)\s*(fl\s?oz|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|lbs?|cups?|tsp|tbsp|pints?|quarts?|gallons?|pcs?|pieces?|eggs?|dozen)(?:\s+(?:bag|bags|box|boxes|package|packages|pack|packs))?$/i);
@@ -407,10 +447,39 @@ function gramsPerCupForIngredient(name: string) {
   if (/\b(?:sea )?salt\b/.test(normalized)) return 288;
   if (/\bcream cheese\b/.test(normalized)) return 232;
   if (/\bcocoa powder\b/.test(normalized)) return 86;
+  if (/\bcornstarch\b/.test(normalized)) return 128;
+  if (/\boats?\b/.test(normalized)) return 90;
+  if (/\brice\b/.test(normalized)) return 185;
+  if (/\bbreadcrumbs?\b/.test(normalized)) return 108;
+  if (/\bhoney\b/.test(normalized)) return 340;
+  if (/\b(?:olive )?oil\b/.test(normalized)) return 218;
+  if (/\bmilk\b/.test(normalized)) return 245;
+  if (/\bheavy cream\b/.test(normalized)) return 240;
+  if (/\byogurt\b/.test(normalized)) return 245;
+  if (/\bpeanut butter\b/.test(normalized)) return 258;
+  if (/\bcheese\b/.test(normalized)) return 113;
   return null;
 }
 
 function convertMeasureAmount(amount: number, from: UnitMeasure, to: UnitMeasure, ingredientName: string) {
+  // A stick of butter is 1/2 cup / 8 tbsp / about 113 g, so recipes asking
+  // for cups or tbsp can be checked against sticks in the pantry (and back).
+  if (/\bbutter\b/.test(normalizeIngredientName(ingredientName))) {
+    const stickMl = 118.294;
+    const stickGrams = 113.4;
+    if (from.dimension === 'count' && from.family === 'sticks' && to.dimension === 'volume') {
+      return (amount * stickMl) / to.factor;
+    }
+    if (from.dimension === 'volume' && to.dimension === 'count' && to.family === 'sticks') {
+      return (amount * from.factor) / stickMl;
+    }
+    if (from.dimension === 'count' && from.family === 'sticks' && to.dimension === 'weight') {
+      return (amount * stickGrams) / to.factor;
+    }
+    if (from.dimension === 'weight' && to.dimension === 'count' && to.family === 'sticks') {
+      return (amount * from.factor) / stickGrams;
+    }
+  }
   if (from.dimension === to.dimension) {
     if (from.dimension === 'count' && !measuresCompatible(from, to)) return null;
     return (amount * from.factor) / to.factor;
@@ -571,7 +640,7 @@ function App() {
   const [draftIngredients, setDraftIngredients] = useState<DraftIngredient[]>([]);
   const [draftIngredientName, setDraftIngredientName] = useState('');
   const [draftIngredientAmount, setDraftIngredientAmount] = useState('1');
-  const [draftIngredientUnit, setDraftIngredientUnit] = useState('pcs');
+  const [draftIngredientUnit, setDraftIngredientUnit] = useState('cups');
   const [draftUnitTouched, setDraftUnitTouched] = useState(false);
   const [editingDraftIngredientId, setEditingDraftIngredientId] = useState<string | null>(null);
   const [recipeImportText, setRecipeImportText] = useState('');
@@ -653,7 +722,7 @@ function App() {
 
   const changeDraftIngredientName = (value: string) => {
     setDraftIngredientName(value);
-    if (!draftUnitTouched) setDraftIngredientUnit(suggestedUnitsFor(value)[0]);
+    if (!draftUnitTouched) setDraftIngredientUnit(suggestedRecipeUnitsFor(value)[0]);
   };
 
   const changeDraftIngredientUnit = (value: string) => {
@@ -789,7 +858,7 @@ function App() {
     setDraftIngredients([]);
     setDraftIngredientName('');
     setDraftIngredientAmount('1');
-    setDraftIngredientUnit('pcs');
+    setDraftIngredientUnit('cups');
     setDraftUnitTouched(false);
     setEditingDraftIngredientId(null);
     setRecipeImportText('');
@@ -812,7 +881,7 @@ function App() {
     );
     setDraftIngredientName('');
     setDraftIngredientAmount('1');
-    setDraftIngredientUnit('pcs');
+    setDraftIngredientUnit('cups');
     setDraftUnitTouched(true);
     setEditingDraftIngredientId(null);
     setRecipeImportText('');
@@ -823,7 +892,7 @@ function App() {
   const clearDraftIngredientForm = () => {
     setDraftIngredientName('');
     setDraftIngredientAmount('1');
-    setDraftIngredientUnit('pcs');
+    setDraftIngredientUnit('cups');
     setDraftUnitTouched(false);
     setEditingDraftIngredientId(null);
   };
@@ -1009,7 +1078,7 @@ function App() {
     const matchingItems = findPantryIngredients(ingredient);
     if (!matchingItems.length) return 'Not in pantry';
     const available = pantryTotalAmountInUnit(ingredient);
-    if (available === null) return `Can't compare · have ${matchingItems.map((item) => `${item.quantity} ${item.unit}`).join(', ')}`;
+    if (available === null) return `In pantry · have ${matchingItems.map((item) => `${item.quantity} ${item.unit}`).join(', ')} (units can't be compared)`;
     const remaining = available - ingredient.amount;
     return remaining >= 0
       ? `Have ${formatAmount(available)} ${ingredient.unit}`
@@ -1020,6 +1089,10 @@ function App() {
     let addedCount = 0;
     for (const ingredient of recipe.ingredients) {
       const available = pantryTotalAmountInUnit(ingredient);
+      // If it's in the pantry but the units can't be compared (e.g. recipe
+      // wants cups, pantry has bags with no size), don't claim the full
+      // amount is missing.
+      if (available === null && findPantryIngredients(ingredient).length > 0) continue;
       const missing = available === null
         ? ingredient.amount
         : Math.max(0, ingredient.amount - available);
@@ -1593,7 +1666,7 @@ function App() {
                     <TextInput
                       value={draftIngredientName}
                       onChangeText={changeDraftIngredientName}
-                      placeholder="Ingredient name"
+                      placeholder="Ingredient needed"
                       placeholderTextColor="#A2A298"
                       style={styles.field}
                     />
@@ -1605,7 +1678,7 @@ function App() {
                       value={draftIngredientAmount}
                       onChangeText={setDraftIngredientAmount}
                       keyboardType="decimal-pad"
-                      placeholder="Amount"
+                      placeholder="Amount needed"
                       placeholderTextColor="#A2A298"
                       style={styles.field}
                     />
@@ -1619,11 +1692,11 @@ function App() {
                     </Pressable>
                   ) : null}
                 </View>
-                <Text style={styles.fieldLabel}>Ingredient unit</Text>
+                <Text style={styles.fieldLabel}>Unit needed</Text>
                 <UnitSelector
                   value={draftIngredientUnit}
                   onChange={changeDraftIngredientUnit}
-                  suggested={suggestedUnitsFor(draftIngredientName)}
+                  suggested={suggestedRecipeUnitsFor(draftIngredientName)}
                 />
 
                 <Text style={styles.fieldLabel}>Instructions (optional)</Text>
