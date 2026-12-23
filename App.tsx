@@ -832,6 +832,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<'Inventory' | 'Recipes' | 'Shopping'>('Inventory');
   const [modalVisible, setModalVisible] = useState(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [confirmRemoveItemId, setConfirmRemoveItemId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [unit, setUnit] = useState('pcs');
@@ -1003,6 +1004,7 @@ function App() {
 
   const openEditItem = (item: PantryItem) => {
     setEditingItemId(item.id);
+    setConfirmRemoveItemId(null);
     setName(item.name);
     setQuantity(`${item.quantity}`);
     setUnit(item.unit);
@@ -1433,18 +1435,17 @@ function App() {
   };
 
   const removeItem = (item: PantryItem) => {
-    Alert.alert('Remove item', `Remove ${item.name} from your pantry?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: () => {
-          setItems((current) => current.filter((entry) => entry.id !== item.id));
-          setModalVisible(false);
-          setEditingItemId(null);
-        },
-      },
-    ]);
+    // Two-tap in-app confirmation: Alert button callbacks do not run in
+    // the web/home-screen version, so the first tap arms the button and
+    // the second tap actually removes the item.
+    if (confirmRemoveItemId !== item.id) {
+      setConfirmRemoveItemId(item.id);
+      return;
+    }
+    setItems((current) => current.filter((entry) => entry.id !== item.id));
+    setModalVisible(false);
+    setEditingItemId(null);
+    setConfirmRemoveItemId(null);
   };
 
   const toggleShoppingEntry = (id: string) => {
@@ -1580,7 +1581,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 6</Text>
+            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 7</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -1927,7 +1928,7 @@ function App() {
                       if (item) removeItem(item);
                     }}
                   >
-                    <Text style={styles.removeItemText}>Remove item</Text>
+                    <Text style={styles.removeItemText}>{confirmRemoveItemId === editingItemId ? 'Tap again to confirm remove' : 'Remove item'}</Text>
                   </Pressable>
                 ) : null}
               </ScrollView>
