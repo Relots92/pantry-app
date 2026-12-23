@@ -421,9 +421,18 @@ function suggestedRecipeUnitsFor(name: string) {
   return ['cups', 'tbsp', 'tsp', 'g', 'oz', 'pcs'];
 }
 
-function parsePackageSize(size: string | undefined) {
-  if (!size) return null;
-  const match = size.trim().match(/^(\d+(?:\.\d+)?)\s*(fl\s?oz|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|lbs?|cups?|tsp|tbsp|pints?|quarts?|gallons?|pcs?|pieces?|eggs?|dozen)(?:\s+(?:bag|bags|box|boxes|package|packages|pack|packs))?$/i);
+function parsePackageSize(size: string | undefined, name?: string) {
+  const unitPattern = '(fl\\s?oz|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|lbs?|pounds?|cups?|tsp|tbsp|pints?|quarts?|gallons?|pcs?|pieces?|eggs?|dozen)';
+  // Prefer the size field ("5 lb", "5lb bag"), but also find a size written
+  // into the item name, e.g. "Giant 5lb all purpose flour" or "5 lb bag of flour".
+  const candidates = [size, name].filter(Boolean) as string[];
+  let match: RegExpMatchArray | null = null;
+  for (const candidate of candidates) {
+    match =
+      candidate.trim().match(new RegExp(`^(\\d+(?:\\.\\d+)?)\\s*-?\\s*${unitPattern}(?:\\s+(?:bag|bags|box|boxes|package|packages|pack|packs))?$`, 'i')) ??
+      candidate.match(new RegExp(`\\b(\\d+(?:\\.\\d+)?)\\s*-?\\s*${unitPattern}\\b`, 'i'));
+    if (match) break;
+  }
   if (!match) return null;
   const unit = normalizeUnit(match[2]);
   const measure = getUnitMeasure(unit);
@@ -503,7 +512,7 @@ function pantryAmountInUnit(item: PantryItem, targetUnit: string) {
     return normalizeUnit(item.unit) === normalizeUnit(targetUnit) ? item.quantity : null;
   }
   const stockUnit = getUnitMeasure(item.unit);
-  const packageSize = parsePackageSize(item.size);
+  const packageSize = parsePackageSize(item.size, item.name);
   const usePackageSize = Boolean(stockUnit && stockUnit.dimension === 'count' && packageSize);
   const stockMeasure = usePackageSize ? packageSize!.measure : stockUnit;
   if (!stockMeasure) return null;
@@ -525,7 +534,7 @@ function ingredientAmountInStockUnits(item: PantryItem, amount: number, ingredie
     return normalizeUnit(item.unit) === normalizeUnit(ingredientUnit) ? amount : null;
   }
   const stockUnit = getUnitMeasure(item.unit);
-  const packageSize = parsePackageSize(item.size);
+  const packageSize = parsePackageSize(item.size, item.name);
   const usePackageSize = Boolean(stockUnit && stockUnit.dimension === 'count' && packageSize);
   const stockMeasure = usePackageSize ? packageSize!.measure : stockUnit;
   if (!stockMeasure) return null;
@@ -536,7 +545,7 @@ function ingredientAmountInStockUnits(item: PantryItem, amount: number, ingredie
 
 function displayInventoryQuantity(item: PantryItem) {
   const stockUnit = getUnitMeasure(item.unit);
-  const packageSize = parsePackageSize(item.size);
+  const packageSize = parsePackageSize(item.size, item.name);
   const partialPackage = Math.abs(item.quantity - Math.round(item.quantity)) > 0.001;
   if ((!stockUnit || stockUnit.dimension === 'count') && partialPackage && packageSize && packageSize.measure.dimension !== 'count') {
     return {
@@ -547,9 +556,9 @@ function displayInventoryQuantity(item: PantryItem) {
   return { quantity: formatAmount(item.quantity), unit: item.unit };
 }
 
-function packageContentsOnHand(quantity: string, unit: string, size: string) {
+function packageContentsOnHand(quantity: string, unit: string, size: string, name?: string) {
   const stockUnit = getUnitMeasure(unit);
-  const packageSize = parsePackageSize(size);
+  const packageSize = parsePackageSize(size, name);
   const packageCount = parseAmount(quantity);
   if ((stockUnit && stockUnit.dimension !== 'count') || !packageSize || !Number.isFinite(packageCount) || packageCount <= 0) {
     return null;
@@ -1231,7 +1240,7 @@ function App() {
     setShoppingEntries((current) => current.filter((entry) => entry.id !== id));
   };
 
-  const contentsRemaining = packageContentsOnHand(quantity, unit, size);
+  const contentsRemaining = packageContentsOnHand(quantity, unit, size, name);
 
   return (
     <SafeAreaProvider>
