@@ -812,7 +812,7 @@ function UnitSelector({
 }
 
 function App() {
-  const [items, setItems] = useState<PantryItem[]>(starterItems);
+  const [items, setItems] = useState<PantryItem[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [shoppingEntries, setShoppingEntries] = useState<ShoppingEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -1435,6 +1435,71 @@ function App() {
     setShoppingEntries((current) => current.filter((entry) => entry.id !== id));
   };
 
+  const isSampleData =
+    items.length === starterItems.length &&
+    items.every((item, index) => item.id === starterItems[index].id && item.name === starterItems[index].name);
+
+  const exportBackup = () => {
+    const backup = JSON.stringify(
+      { version: 1, exportedAt: new Date().toISOString(), items, recipes, shoppingEntries },
+      null,
+      2,
+    );
+    const webDocument = (globalThis as any).document;
+    if (!webDocument) {
+      Alert.alert('Backup unavailable', 'Export is available in the web version of the app.');
+      return;
+    }
+    const blob = new (globalThis as any).Blob([backup], { type: 'application/json' });
+    const url = (globalThis as any).URL.createObjectURL(blob);
+    const link = webDocument.createElement('a');
+    link.href = url;
+    link.download = `pantry-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    webDocument.body.appendChild(link);
+    link.click();
+    link.remove();
+    (globalThis as any).URL.revokeObjectURL(url);
+  };
+
+  const importBackup = () => {
+    const webDocument = (globalThis as any).document;
+    if (!webDocument) {
+      Alert.alert('Restore unavailable', 'Import is available in the web version of the app.');
+      return;
+    }
+    const input = webDocument.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (!Array.isArray(parsed.items) || !Array.isArray(parsed.recipes)) {
+          throw new Error('Not a pantry backup file.');
+        }
+        Alert.alert(
+          'Restore backup?',
+          `Replace the current list with ${parsed.items.length} items and ${parsed.recipes.length} recipes from this backup?`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Restore',
+              onPress: () => {
+                setItems(parsed.items);
+                setRecipes(parsed.recipes);
+                setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
+              },
+            },
+          ],
+        );
+      } catch {
+        Alert.alert('Could not restore', 'That file does not look like a pantry backup.');
+      }
+    };
+    input.click();
+  };
+
   const contentsRemaining = packageContentsOnHand(quantity, unit, size, name);
 
   return (
@@ -1464,6 +1529,27 @@ function App() {
                 <Text style={styles.summaryValue}>{expiringSoon}</Text>
                 <Text style={styles.summaryLabel}>Expiring soon</Text>
               </View>
+            </View>
+
+            {isSampleData ? (
+              <View style={styles.sampleBanner}>
+                <Text style={styles.sampleBannerTitle}>This is the sample list</Text>
+                <Text style={styles.sampleBannerText}>
+                  Your saved data lives in this browser. If this is not your real list, check the browser or shortcut you normally open the app from before editing anything here.
+                </Text>
+                <Pressable style={styles.sampleBannerButton} onPress={() => setItems([])}>
+                  <Text style={styles.sampleBannerButtonText}>Clear sample list</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            <View style={styles.backupRow}>
+              <Pressable style={styles.backupButton} onPress={exportBackup}>
+                <Text style={styles.backupButtonText}>Export backup</Text>
+              </Pressable>
+              <Pressable style={styles.backupButton} onPress={importBackup}>
+                <Text style={styles.backupButtonText}>Restore backup</Text>
+              </Pressable>
             </View>
 
             <View style={styles.searchWrap}>
@@ -1963,6 +2049,14 @@ const styles = StyleSheet.create({
   summaryIcon: { position: 'absolute', right: 14, top: 12, color: '#738263', fontSize: 18 },
   summaryValue: { color: '#1E1F1A', fontSize: 31, fontWeight: '800', marginTop: 28 },
   summaryLabel: { color: '#65685C', fontSize: 13, fontWeight: '700', marginTop: 2 },
+  sampleBanner: { backgroundColor: '#FFF3E0', borderRadius: 16, padding: 14, marginBottom: 12 },
+  sampleBannerTitle: { color: '#7A4A12', fontSize: 14, fontWeight: '800', marginBottom: 4 },
+  sampleBannerText: { color: '#7A4A12', fontSize: 12, lineHeight: 17 },
+  sampleBannerButton: { alignSelf: 'flex-start', marginTop: 10, backgroundColor: '#FFFFFF', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  sampleBannerButtonText: { color: '#7A4A12', fontSize: 12, fontWeight: '800' },
+  backupRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  backupButton: { flex: 1, height: 40, borderRadius: 12, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center' },
+  backupButtonText: { color: '#263B2B', fontSize: 12, fontWeight: '800' },
   searchWrap: { height: 54, borderRadius: 16, backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, borderWidth: 1, borderColor: '#EBEBE5' },
   searchIcon: { color: '#77786F', fontSize: 23, marginRight: 8, marginTop: -3 },
   searchInput: { flex: 1, color: '#1E1F1A', fontSize: 15 },
