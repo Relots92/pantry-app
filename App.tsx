@@ -255,6 +255,7 @@ function normalizeIngredientName(name: string) {
   const normalized = name
     .toLowerCase()
     .trim()
+    .replace(/\b(?:unsalted|salted|softened|melted|large|medium|small|room temperature|room temp|sifted|divided)\b/g, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter(Boolean)
@@ -394,6 +395,39 @@ function formatAmount(amount: number) {
   return Number(amount.toFixed(2)).toString();
 }
 
+function gramsPerCupForIngredient(name: string) {
+  const normalized = normalizeIngredientName(name);
+  if (/\b(all purpose )?flour\b/.test(normalized)) return 120;
+  if (/\bbutter\b/.test(normalized)) return 227;
+  if (/\bgranulated sugar\b/.test(normalized) || normalized === 'sugar') return 200;
+  if (/\bbrown sugar\b/.test(normalized)) return 220;
+  if (/\bpowdered sugar\b|\bconfectioner sugar\b/.test(normalized)) return 120;
+  if (/\bbaking powder\b/.test(normalized)) return 192;
+  if (/\bcinnamon\b/.test(normalized)) return 132;
+  if (/\b(?:sea )?salt\b/.test(normalized)) return 288;
+  if (/\bcream cheese\b/.test(normalized)) return 232;
+  if (/\bcocoa powder\b/.test(normalized)) return 86;
+  return null;
+}
+
+function convertMeasureAmount(amount: number, from: UnitMeasure, to: UnitMeasure, ingredientName: string) {
+  if (from.dimension === to.dimension) {
+    if (from.dimension === 'count' && !measuresCompatible(from, to)) return null;
+    return (amount * from.factor) / to.factor;
+  }
+
+  const gramsPerCup = gramsPerCupForIngredient(ingredientName);
+  if (!gramsPerCup) return null;
+  const millilitersPerCup = 236.588;
+  if (from.dimension === 'weight' && to.dimension === 'volume') {
+    return ((amount * from.factor) / gramsPerCup * millilitersPerCup) / to.factor;
+  }
+  if (from.dimension === 'volume' && to.dimension === 'weight') {
+    return ((amount * from.factor) / millilitersPerCup * gramsPerCup) / to.factor;
+  }
+  return null;
+}
+
 function pantryAmountInUnit(item: PantryItem, targetUnit: string) {
   const target = getUnitMeasure(targetUnit);
   if (!target) {
@@ -401,13 +435,14 @@ function pantryAmountInUnit(item: PantryItem, targetUnit: string) {
   }
   const stockUnit = getUnitMeasure(item.unit);
   const packageSize = parsePackageSize(item.size);
-  const stockCompatible = stockUnit ? measuresCompatible(stockUnit, target) : false;
-  const packageCompatible = packageSize ? measuresCompatible(packageSize.measure, target) : false;
-  const usePackageSize = !stockCompatible && packageCompatible;
-  const stockMeasure = usePackageSize ? packageSize?.measure : stockUnit;
-  if (!stockMeasure || !measuresCompatible(stockMeasure, target)) return null;
-  const basePerStockUnit = usePackageSize ? packageSize!.amount * packageSize!.measure.factor : stockUnit!.factor;
-  return (item.quantity * basePerStockUnit) / target.factor;
+  const usePackageSize = Boolean(stockUnit && stockUnit.dimension === 'count' && packageSize);
+  const stockMeasure = usePackageSize ? packageSize!.measure : stockUnit;
+  if (!stockMeasure) return null;
+  const perStockUnit = usePackageSize ? packageSize!.amount : 1;
+  const converted = convertMeasureAmount(item.quantity * perStockUnit, stockMeasure, target, item.name);
+  return converted === null && !usePackageSize && !stockUnit
+    ? (normalizeUnit(item.unit) === normalizeUnit(targetUnit) ? item.quantity : null)
+    : converted;
 }
 
 function measuresCompatible(first: UnitMeasure, second: UnitMeasure) {
@@ -422,13 +457,12 @@ function ingredientAmountInStockUnits(item: PantryItem, amount: number, ingredie
   }
   const stockUnit = getUnitMeasure(item.unit);
   const packageSize = parsePackageSize(item.size);
-  const stockCompatible = stockUnit ? measuresCompatible(stockUnit, ingredientMeasure) : false;
-  const packageCompatible = packageSize ? measuresCompatible(packageSize.measure, ingredientMeasure) : false;
-  const usePackageSize = !stockCompatible && packageCompatible;
-  const stockMeasure = usePackageSize ? packageSize?.measure : stockUnit;
-  if (!stockMeasure || !measuresCompatible(stockMeasure, ingredientMeasure)) return null;
-  const basePerStockUnit = usePackageSize ? packageSize!.amount * packageSize!.measure.factor : stockUnit!.factor;
-  return (amount * ingredientMeasure.factor) / basePerStockUnit;
+  const usePackageSize = Boolean(stockUnit && stockUnit.dimension === 'count' && packageSize);
+  const stockMeasure = usePackageSize ? packageSize!.measure : stockUnit;
+  if (!stockMeasure) return null;
+  const converted = convertMeasureAmount(amount, ingredientMeasure, stockMeasure, item.name);
+  if (converted === null) return null;
+  return usePackageSize ? converted / packageSize!.amount : converted;
 }
 
 function displayInventoryQuantity(item: PantryItem) {
