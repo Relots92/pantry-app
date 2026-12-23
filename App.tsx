@@ -486,6 +486,13 @@ function formatAmount(amount: number) {
   return Number(amount.toFixed(2)).toString();
 }
 
+// Shopping quantities round UP to the nearest half, so the list never
+// shows long trailing decimals or less than the recipe actually needs.
+function roundShoppingQuantity(amount: number) {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Math.ceil(amount * 2) / 2;
+}
+
 function gramsPerCupForIngredient(name: string) {
   const normalized = normalizeIngredientName(name);
   // Ordered most-specific first. Values are standard kitchen references
@@ -1288,9 +1295,11 @@ function App() {
       // wants cups, pantry has bags with no size), don't claim the full
       // amount is missing.
       if (available === null && findPantryIngredients(ingredient).length > 0) continue;
-      const missing = available === null
-        ? ingredient.amount
-        : Math.max(0, ingredient.amount - available);
+      const missing = roundShoppingQuantity(
+        available === null
+          ? ingredient.amount
+          : Math.max(0, ingredient.amount - available),
+      );
       if (missing <= 0) continue;
       addedCount += 1;
       const id = `${recipe.id}:${ingredient.id}:missing`;
@@ -1333,10 +1342,10 @@ function App() {
       setShoppingEntries((current) => {
         const plannedMissing = current.find((entry) => entry.id === missingId);
         const existingRestock = current.find((entry) => entry.id === restockId);
-        const restockQuantity = Math.max(
+        const restockQuantity = roundShoppingQuantity(Math.max(
           plannedMissing?.quantity ?? 0,
           (existingRestock?.quantity ?? 0) + ingredient.amount,
-        );
+        ));
         const restockEntry: ShoppingEntry = {
             id: restockId,
             recipeId: recipe.id,
@@ -1613,7 +1622,7 @@ function App() {
                 </Pressable>
                 <View style={styles.shoppingItemCopy}>
                   <Text style={[styles.shoppingItemName, entry.checked && styles.shoppingItemNameChecked]}>
-                    {entry.quantity} {entry.unit} {entry.ingredientName}
+                    {formatAmount(roundShoppingQuantity(entry.quantity))} {entry.unit} {entry.ingredientName}
                   </Text>
                   <Text style={styles.shoppingItemSource}>
                     {entry.kind === 'missing' ? 'Needed for' : 'Restock after'} {entry.recipeName}
