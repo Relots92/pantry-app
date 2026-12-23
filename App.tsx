@@ -1480,7 +1480,7 @@ function App() {
     }
     const input = webDocument.createElement('input');
     input.type = 'file';
-    input.accept = 'application/json,.json';
+    input.accept = '*/*';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
