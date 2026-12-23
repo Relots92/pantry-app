@@ -421,7 +421,49 @@ function suggestedRecipeUnitsFor(name: string) {
   return ['cups', 'tbsp', 'tsp', 'g', 'oz', 'pcs'];
 }
 
-function parsePackageSize(size: string | undefined, name?: string) {
+// Typical package sizes, used only when no size is entered or in the name,
+// so e.g. 1 box of baking soda can still be compared with teaspoons needed.
+// These are estimates; entering the real size always overrides them.
+function estimatedPackageSize(name: string | undefined, stockUnit: string | undefined) {
+  if (!name || !stockUnit) return null;
+  const family = getUnitMeasure(stockUnit)?.family;
+  if (!family) return null;
+  const normalized = normalizeIngredientName(name);
+  const rules: [RegExp, string[], number, string][] = [
+    [/\bbaking soda\b/, ['boxes', 'cans', 'tubs', 'bags'], 16, 'oz'],
+    [/\bbaking powder\b/, ['cans', 'boxes', 'tubs'], 8, 'oz'],
+    [/\bbrown sugar\b|\bpowdered sugar\b/, ['bags', 'boxes'], 2, 'lb'],
+    [/\bsugar\b/, ['bags'], 4, 'lb'],
+    [/\bflour\b/, ['bags'], 5, 'lb'],
+    [/\bsalt\b/, ['tubs', 'boxes', 'cans'], 26, 'oz'],
+    [/\bcornstarch\b/, ['boxes', 'tubs'], 16, 'oz'],
+    [/\bcocoa\b/, ['cans', 'tubs', 'boxes'], 8, 'oz'],
+    [/\boats?\b/, ['tubs', 'boxes', 'cans'], 18, 'oz'],
+    [/\brice\b/, ['bags', 'boxes'], 2, 'lb'],
+    [/\bpasta|spaghetti|penne|macaroni|noodles?\b/, ['boxes', 'bags'], 16, 'oz'],
+    [/\bcoffee\b/, ['bags', 'cans', 'tubs'], 12, 'oz'],
+    [/\bchocolate chips?\b/, ['bags'], 12, 'oz'],
+    [/\bcream cheese\b/, ['packs', 'boxes', 'tubs'], 8, 'oz'],
+    [/\bcheese\b/, ['packs', 'bags', 'blocks'], 8, 'oz'],
+    [/\bbutter\b/, ['boxes', 'packs'], 16, 'oz'],
+    [/\beggs?\b/, ['cartons'], 12, 'eggs'],
+    [/\byeast\b/, ['packs', 'packets'], 0.25, 'oz'],
+    [/\bcereal\b/, ['boxes'], 18, 'oz'],
+    [/\b(?:almonds?|walnuts?|pecans?|cashews?|peanuts?|nuts?)\b/, ['bags', 'jars', 'cans'], 16, 'oz'],
+    [/\braisins?\b/, ['boxes', 'bags', 'tubs'], 12, 'oz'],
+    [/\bhoney\b/, ['bottles', 'jars'], 12, 'oz'],
+    [/\bmaple syrup\b/, ['bottles'], 12, 'fl oz'],
+    [/\bvanilla\b/, ['bottles'], 2, 'fl oz'],
+    [/\bolive oil\b|\boil\b/, ['bottles'], 16.9, 'fl oz'],
+  ];
+  const rule = rules.find(([pattern, families]) => pattern.test(normalized) && families.includes(family));
+  if (!rule) return null;
+  const unit = normalizeUnit(rule[3]);
+  const measure = getUnitMeasure(unit);
+  return measure ? { amount: rule[2], unit: displayUnitLabel(unit), measure, estimated: true } : null;
+}
+
+function parsePackageSize(size: string | undefined, name?: string, stockUnit?: string, allowEstimated = true) {
   const unitPattern = '(fl\\s?oz|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|lbs?|pounds?|cups?|tsp|tbsp|pints?|quarts?|gallons?|pcs?|pieces?|eggs?|dozen)';
   // Prefer the size field ("5 lb", "5lb bag"), but also find a size written
   // into the item name, e.g. "Giant 5lb all purpose flour" or "5 lb bag of flour".
@@ -433,11 +475,11 @@ function parsePackageSize(size: string | undefined, name?: string) {
       candidate.match(new RegExp(`\\b(\\d+(?:\\.\\d+)?)\\s*-?\\s*${unitPattern}\\b`, 'i'));
     if (match) break;
   }
-  if (!match) return null;
+  if (!match) return allowEstimated ? estimatedPackageSize(name, stockUnit) : null;
   const unit = normalizeUnit(match[2]);
   const measure = getUnitMeasure(unit);
   const displayUnit = displayUnitLabel(unit);
-  return measure ? { amount: Number(match[1]), unit: displayUnit, measure } : null;
+  return measure ? { amount: Number(match[1]), unit: displayUnit, measure, estimated: false } : null;
 }
 
 function formatAmount(amount: number) {
@@ -446,28 +488,152 @@ function formatAmount(amount: number) {
 
 function gramsPerCupForIngredient(name: string) {
   const normalized = normalizeIngredientName(name);
-  if (/\b(all purpose )?flour\b/.test(normalized)) return 120;
-  if (/\bbutter\b/.test(normalized)) return 227;
-  if (/\bgranulated sugar\b/.test(normalized) || normalized === 'sugar') return 200;
-  if (/\bbrown sugar\b/.test(normalized)) return 220;
-  if (/\bpowdered sugar\b|\bconfectioner sugar\b/.test(normalized)) return 120;
-  if (/\bbaking powder\b/.test(normalized)) return 192;
-  if (/\bcinnamon\b/.test(normalized)) return 132;
-  if (/\b(?:sea )?salt\b/.test(normalized)) return 288;
-  if (/\bcream cheese\b/.test(normalized)) return 232;
-  if (/\bcocoa powder\b/.test(normalized)) return 86;
-  if (/\bcornstarch\b/.test(normalized)) return 128;
-  if (/\boats?\b/.test(normalized)) return 90;
-  if (/\brice\b/.test(normalized)) return 185;
-  if (/\bbreadcrumbs?\b/.test(normalized)) return 108;
-  if (/\bhoney\b/.test(normalized)) return 340;
-  if (/\b(?:olive )?oil\b/.test(normalized)) return 218;
-  if (/\bmilk\b/.test(normalized)) return 245;
-  if (/\bheavy cream\b/.test(normalized)) return 240;
-  if (/\byogurt\b/.test(normalized)) return 245;
-  if (/\bpeanut butter\b/.test(normalized)) return 258;
-  if (/\bcheese\b/.test(normalized)) return 113;
-  return null;
+  // Ordered most-specific first. Values are standard kitchen references
+  // (grams in 1 cup); the final fallback is water-like density so any
+  // ingredient can at least be compared between weight and volume.
+  const table: [RegExp, number][] = [
+    [/\bbaking soda\b/, 230],
+    [/\bbaking powder\b/, 192],
+    [/\byeast\b/, 150],
+    [/\bkosher salt\b/, 144],
+    [/\b(?:sea )?salt\b/, 288],
+    [/\bgarlic powder\b/, 155],
+    [/\bonion powder\b/, 115],
+    [/\bcinnamon\b/, 132],
+    [/\bpaprika\b/, 110],
+    [/\bcumin\b/, 100],
+    [/\bchili powder\b/, 120],
+    [/\bblack pepper\b/, 110],
+    [/\bcayenne\b/, 88],
+    [/\bnutmeg\b/, 112],
+    [/\bginger\b/, 96],
+    [/\bturmeric\b/, 144],
+    [/\bcurry powder\b/, 96],
+    [/\boregano\b/, 48],
+    [/\bthyme\b/, 68],
+    [/\bbasil\b/, 33],
+    [/\bitalian seasoning\b/, 48],
+    [/\bvanilla\b/, 208],
+    [/\bbrown sugar\b/, 220],
+    [/\bpowdered sugar\b/, 120],
+    [/\bsugar\b/, 200],
+    [/\bbread flour\b/, 127],
+    [/\bcake flour\b/, 114],
+    [/\bwhole wheat flour\b/, 113],
+    [/\balmond flour\b/, 96],
+    [/\bcoconut flour\b/, 128],
+    [/\bflour\b/, 120],
+    [/\bcornmeal\b/, 138],
+    [/\bcocoa\b/, 86],
+    [/\bcornstarch\b/, 128],
+    [/\bpanko\b/, 60],
+    [/\bbreadcrumbs?\b/, 108],
+    [/\boats?\b/, 90],
+    [/\bquinoa\b/, 170],
+    [/\bcouscous\b/, 173],
+    [/\bbulgur\b/, 140],
+    [/\brice\b/, 185],
+    [/\blentils?\b/, 192],
+    [/\bchickpeas?\b/, 164],
+    [/\bbeans?\b/, 172],
+    [/\bpeas?\b/, 145],
+    [/\bcorn\b/, 145],
+    [/\bchocolate chips?\b/, 170],
+    [/\bcoconut\b/, 85],
+    [/\braisins?\b/, 145],
+    [/\bsesame seeds?\b/, 144],
+    [/\bchia\b/, 170],
+    [/\bflax\b/, 168],
+    [/\bsunflower seeds?\b/, 140],
+    [/\bpumpkin seeds?\b/, 129],
+    [/\b(?:almonds?|walnuts?|pecans?|cashews?|peanuts?|nuts?)\b/, 120],
+    [/\bcoffee\b/, 85],
+    [/\bpowdered milk\b/, 68],
+    [/\bcondensed milk\b/, 306],
+    [/\bevaporated milk\b/, 252],
+    [/\bbuttermilk\b/, 245],
+    [/\bmilk\b/, 245],
+    [/\bheavy cream\b/, 240],
+    [/\bhalf and half\b/, 242],
+    [/\bsour cream\b/, 230],
+    [/\bcream cheese\b/, 232],
+    [/\bricotta\b/, 246],
+    [/\bcottage cheese\b/, 226],
+    [/\bparmesan\b/, 100],
+    [/\bfeta\b/, 150],
+    [/\bcheese\b/, 113],
+    [/\byogurt\b/, 245],
+    [/\bpeanut butter\b/, 258],
+    [/\bbutter\b/, 227],
+    [/\bshortening\b|\blard\b/, 205],
+    [/\boil\b/, 218],
+    [/\bhoney\b/, 340],
+    [/\bmaple syrup\b/, 315],
+    [/\bmolasses\b/, 328],
+    [/\bcorn syrup\b/, 328],
+    [/\bagave\b/, 330],
+    [/\bjam\b|\bjelly\b/, 320],
+    [/\bketchup\b/, 240],
+    [/\bmayonnaise\b|\bmayo\b/, 220],
+    [/\bmustard\b/, 250],
+    [/\bsoy sauce\b/, 255],
+    [/\bvinegar\b/, 239],
+    [/\blemon juice\b|\blime juice\b/, 244],
+    [/\bjuice\b/, 248],
+    [/\bbroth\b|\bstock\b/, 240],
+    [/\bwater\b/, 236],
+    [/\bonions?\b/, 160],
+    [/\bapples?\b/, 125],
+    [/\bbananas?\b/, 225],
+    [/\bavocados?\b/, 230],
+    [/\bpotatoes?\b/, 150],
+    [/\bcarrots?\b/, 110],
+    [/\bbell peppers?\b/, 149],
+    [/\btomatoes?\b/, 180],
+    [/\bcelery\b/, 100],
+    [/\bcucumbers?\b/, 133],
+    [/\bzucchini\b/, 124],
+    [/\bmushrooms?\b/, 70],
+    [/\bspinach\b/, 30],
+    [/\blettuce\b/, 47],
+    [/\bkale\b/, 67],
+    [/\bbroccoli\b/, 91],
+    [/\bcauliflower\b/, 107],
+  ];
+  return table.find(([pattern]) => pattern.test(normalized))?.[1] ?? 240;
+}
+
+// Approximate grams in one countable piece, so e.g. 2 eggs or 3 garlic
+// cloves can be compared with grams/cups, and the reverse.
+function gramsPerCountForIngredient(name: string, family: string | undefined) {
+  const normalized = normalizeIngredientName(name);
+  if (/\beggs?\b/.test(normalized) && (family === 'eggs' || family === 'pcs')) return 50;
+  if (/\bgarlic\b/.test(normalized) && family === 'cloves') return 5;
+  if (/\bgarlic\b/.test(normalized) && family === 'pcs') return 50;
+  if (family === 'slices' && /\bbread\b/.test(normalized)) return 25;
+  if (family === 'slices' && /\bcheese\b/.test(normalized)) return 21;
+  if (family === 'slices' && /\bbacon\b/.test(normalized)) return 28;
+  if (family !== 'pcs') return null;
+  const table: [RegExp, number][] = [
+    [/\blemons?\b/, 100],
+    [/\blimes?\b/, 67],
+    [/\bonions?\b/, 110],
+    [/\bapples?\b/, 182],
+    [/\bbananas?\b/, 118],
+    [/\boranges?\b/, 131],
+    [/\bpeaches?\b/, 150],
+    [/\bpears?\b/, 178],
+    [/\bavocados?\b/, 150],
+    [/\bpotatoes?\b/, 150],
+    [/\bsweet potatoes?\b/, 130],
+    [/\bcarrots?\b/, 61],
+    [/\bbell peppers?\b/, 119],
+    [/\btomatoes?\b/, 123],
+    [/\bcucumbers?\b/, 201],
+    [/\bzucchini\b/, 196],
+    [/\btortillas?\b/, 45],
+  ];
+  return table.find(([pattern]) => pattern.test(normalized))?.[1] ?? null;
 }
 
 function convertMeasureAmount(amount: number, from: UnitMeasure, to: UnitMeasure, ingredientName: string) {
@@ -494,8 +660,25 @@ function convertMeasureAmount(amount: number, from: UnitMeasure, to: UnitMeasure
     return (amount * from.factor) / to.factor;
   }
 
+  // Countable pieces (eggs, cloves, slices, whole produce) <-> weight/volume
+  if (from.dimension === 'count' || to.dimension === 'count') {
+    const countMeasure = from.dimension === 'count' ? from : to;
+    const gramsPerCount = gramsPerCountForIngredient(ingredientName, countMeasure.family);
+    if (!gramsPerCount) return null;
+    const gramsPerCup = gramsPerCupForIngredient(ingredientName);
+    if (from.dimension === 'count') {
+      const grams = amount * from.factor * gramsPerCount;
+      return to.dimension === 'weight'
+        ? grams / to.factor
+        : (grams / gramsPerCup * 236.588) / to.factor;
+    }
+    const grams = to.dimension === 'count' && from.dimension === 'weight'
+      ? amount * from.factor
+      : (amount * from.factor) / 236.588 * gramsPerCup;
+    return grams / gramsPerCount / to.factor;
+  }
+
   const gramsPerCup = gramsPerCupForIngredient(ingredientName);
-  if (!gramsPerCup) return null;
   const millilitersPerCup = 236.588;
   if (from.dimension === 'weight' && to.dimension === 'volume') {
     return ((amount * from.factor) / gramsPerCup * millilitersPerCup) / to.factor;
@@ -512,7 +695,7 @@ function pantryAmountInUnit(item: PantryItem, targetUnit: string) {
     return normalizeUnit(item.unit) === normalizeUnit(targetUnit) ? item.quantity : null;
   }
   const stockUnit = getUnitMeasure(item.unit);
-  const packageSize = parsePackageSize(item.size, item.name);
+  const packageSize = parsePackageSize(item.size, item.name, item.unit);
   const usePackageSize = Boolean(stockUnit && stockUnit.dimension === 'count' && packageSize);
   const stockMeasure = usePackageSize ? packageSize!.measure : stockUnit;
   if (!stockMeasure) return null;
@@ -534,7 +717,7 @@ function ingredientAmountInStockUnits(item: PantryItem, amount: number, ingredie
     return normalizeUnit(item.unit) === normalizeUnit(ingredientUnit) ? amount : null;
   }
   const stockUnit = getUnitMeasure(item.unit);
-  const packageSize = parsePackageSize(item.size, item.name);
+  const packageSize = parsePackageSize(item.size, item.name, item.unit, false);
   const usePackageSize = Boolean(stockUnit && stockUnit.dimension === 'count' && packageSize);
   const stockMeasure = usePackageSize ? packageSize!.measure : stockUnit;
   if (!stockMeasure) return null;
@@ -545,7 +728,7 @@ function ingredientAmountInStockUnits(item: PantryItem, amount: number, ingredie
 
 function displayInventoryQuantity(item: PantryItem) {
   const stockUnit = getUnitMeasure(item.unit);
-  const packageSize = parsePackageSize(item.size, item.name);
+  const packageSize = parsePackageSize(item.size, item.name, item.unit);
   const partialPackage = Math.abs(item.quantity - Math.round(item.quantity)) > 0.001;
   if ((!stockUnit || stockUnit.dimension === 'count') && partialPackage && packageSize && packageSize.measure.dimension !== 'count') {
     return {
@@ -558,12 +741,12 @@ function displayInventoryQuantity(item: PantryItem) {
 
 function packageContentsOnHand(quantity: string, unit: string, size: string, name?: string) {
   const stockUnit = getUnitMeasure(unit);
-  const packageSize = parsePackageSize(size, name);
+  const packageSize = parsePackageSize(size, name, unit);
   const packageCount = parseAmount(quantity);
   if ((stockUnit && stockUnit.dimension !== 'count') || !packageSize || !Number.isFinite(packageCount) || packageCount <= 0) {
     return null;
   }
-  return { amount: packageCount * packageSize.amount, unit: packageSize.unit };
+  return { amount: packageCount * packageSize.amount, unit: packageSize.unit, estimated: packageSize.estimated };
 }
 
 function UnitSelector({
@@ -1089,9 +1272,12 @@ function App() {
     const available = pantryTotalAmountInUnit(ingredient);
     if (available === null) return `In pantry · have ${matchingItems.map((item) => `${item.quantity} ${item.unit}`).join(', ')} (units can't be compared)`;
     const remaining = available - ingredient.amount;
+    const approx = matchingItems.some(
+      (item) => parsePackageSize(item.size, item.name, item.unit)?.estimated,
+    ) ? '~' : '';
     return remaining >= 0
-      ? `Have ${formatAmount(available)} ${ingredient.unit}`
-      : `Need ${formatAmount(Math.abs(remaining))} more ${ingredient.unit}`;
+      ? `Have ${approx}${formatAmount(available)} ${ingredient.unit}`
+      : `Need ${approx}${formatAmount(Math.abs(remaining))} more ${ingredient.unit}`;
   };
 
   const addMissingToShoppingList = (recipe: Recipe) => {
@@ -1541,7 +1727,7 @@ function App() {
                     />
                     {contentsRemaining ? (
                       <Text style={styles.packagePreview}>
-                        That is {formatAmount(contentsRemaining.amount)} {contentsRemaining.unit} on hand.
+                        That is {contentsRemaining.estimated ? '~' : ''}{formatAmount(contentsRemaining.amount)} {contentsRemaining.unit} on hand{contentsRemaining.estimated ? ' (typical package size — enter the real size to be exact)' : ''}.
                       </Text>
                     ) : null}
                     <Text style={styles.importHint}>
