@@ -114,7 +114,7 @@ function parseIngredientLine(line: string, index: number): RecipeIngredient | nu
   if (amountMatch) {
     amount = parseAmount(amountMatch[1]);
     remainder = amountMatch[2].trim();
-    const unitMatch = remainder.match(/^(cups?|c\.?|tablespoons?|tbsp\.?|teaspoons?|tsp\.?|fl\s?oz|millilit(?:er|re)s?|ml|lit(?:er|re)s?|l|grams?|g|kilograms?|kg|milligrams?|mg|ounces?|oz|pounds?|lbs?|cloves?|cans?|packages?|packs?|cartons?|bottles?|bags?|jars?|loaves?|tubs?|pints?|quarts?|gallons?|dozen|pinch(?:es)?|slices?|pieces?|pcs?|eggs?|avocados?)(?:\b|$)\s*/i);
+    const unitMatch = remainder.match(/^(cups?|c\.?|tablespoons?|tbsp\.?|teaspoons?|tsp\.?|fl\s?oz|millilit(?:er|re)s?|ml|lit(?:er|re)s?|l|grams?|g|kilograms?|kg|milligrams?|mg|ounces?|oz|pounds?|lbs?|cloves?|sticks?|cans?|packages?|packs?|cartons?|bottles?|bags?|jars?|loaves?|tubs?|pints?|quarts?|gallons?|dozen|pinch(?:es)?|slices?|pieces?|pcs?|eggs?|avocados?)(?:\b|$)\s*/i);
     if (unitMatch) {
       unit = displayUnitLabel(unitMatch[1].replace(/\.$/, ''));
       remainder = remainder.slice(unitMatch[0].length).trim();
@@ -236,11 +236,13 @@ function parseRecipeText(text: string) {
 function daysUntil(date: string) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
+  if (!date) return Number.POSITIVE_INFINITY;
   const expiry = new Date(`${date}T00:00:00`);
   return Math.ceil((expiry.getTime() - today.getTime()) / 86400000);
 }
 
 function expiryLabel(date: string) {
+  if (!date) return 'No expiry date';
   const days = daysUntil(date);
   if (days < 0) return 'Expired';
   if (days === 0) return 'Expires today';
@@ -250,7 +252,7 @@ function expiryLabel(date: string) {
 }
 
 function normalizeIngredientName(name: string) {
-  return name
+  const normalized = name
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9\s]/g, ' ')
@@ -263,19 +265,38 @@ function normalizeIngredientName(name: string) {
       return word;
     })
     .join(' ');
+  const aliases: [RegExp, string][] = [
+    [/^(?:all purpose|plain|ap) flour$/, 'flour'],
+    [/^(?:chickpea|chickpeas|garbanzo bean|garbanzo beans)$/, 'chickpeas'],
+    [/^(?:scallion|scallions|spring onion|spring onions)$/, 'green onion'],
+  ];
+  return aliases.find(([pattern]) => pattern.test(normalized))?.[1] ?? normalized;
 }
 
 function ingredientNamesMatch(first: string, second: string) {
   const normalizedFirst = normalizeIngredientName(first);
   const normalizedSecond = normalizeIngredientName(second);
-  return Boolean(normalizedFirst && normalizedSecond) &&
-    (normalizedFirst === normalizedSecond ||
-      ` ${normalizedFirst} `.includes(` ${normalizedSecond} `) ||
-      ` ${normalizedSecond} `.includes(` ${normalizedFirst} `));
+  if (!normalizedFirst || !normalizedSecond) return false;
+  if (normalizedFirst === normalizedSecond) return true;
+
+  const firstWords = normalizedFirst.split(' ');
+  const secondWords = normalizedSecond.split(' ');
+  const shorter = firstWords.length <= secondWords.length ? firstWords : secondWords;
+  const longer = firstWords.length > secondWords.length ? firstWords : secondWords;
+  if (!shorter.every((word) => longer.includes(word))) return false;
+
+  const extraWords = longer.filter((word) => !shorter.includes(word));
+  const distinctVariants: Record<string, string[]> = {
+    milk: ['almond', 'oat', 'soy', 'coconut', 'cashew'],
+    flour: ['almond', 'coconut', 'cassava', 'rice', 'gluten', 'bread'],
+    sugar: ['brown', 'powdered', 'confectioner'],
+    oil: ['olive', 'coconut', 'sesame', 'avocado'],
+  };
+  return !shorter.some((word) => distinctVariants[word]?.some((variant) => extraWords.includes(variant)));
 }
 
 const COMMON_UNITS = [
-  'pcs', 'eggs', 'avocados', 'slices', 'cloves', 'dozen', 'cartons', 'bottles', 'packs', 'bags', 'cans', 'jars', 'loaves', 'tubs',
+  'pcs', 'eggs', 'avocados', 'slices', 'cloves', 'sticks', 'dozen', 'cartons', 'bottles', 'packs', 'bags', 'cans', 'jars', 'loaves', 'tubs', 'boxes',
   'ml', 'L', 'tsp', 'tbsp', 'cups', 'fl oz', 'pints', 'quarts', 'gallons', 'g', 'kg', 'oz', 'lb',
 ];
 
@@ -286,7 +307,7 @@ function normalizeUnit(unit: string) {
   const normalized = unit.toLowerCase().trim().replace(/[.\s]/g, '');
   const aliases: Record<string, string> = {
     pieces: 'pcs', piece: 'pcs', pc: 'pcs', each: 'pcs', item: 'pcs', items: 'pcs',
-    egg: 'eggs', avocado: 'avocados', banana: 'bananas', apple: 'apples', slice: 'slices',
+    egg: 'eggs', avocado: 'avocados', banana: 'bananas', apple: 'apples', slice: 'slices', stick: 'sticks',
     carton: 'cartons', bottle: 'bottles', pack: 'packs', bag: 'bags', can: 'cans',
     jar: 'jars', loaf: 'loaves', box: 'boxes', tub: 'tubs', clove: 'cloves',
     cup: 'cups', c: 'cups', liter: 'l', litre: 'l', liters: 'l', litres: 'l',
@@ -305,10 +326,19 @@ function displayUnitLabel(unit: string) {
   return labels[normalized] ?? normalized;
 }
 
+function singularUnitLabel(unit: string) {
+  const labels: Record<string, string> = {
+    pcs: 'item', eggs: 'egg', avocados: 'avocado', slices: 'slice', cloves: 'clove',
+    sticks: 'stick', cartons: 'carton', bottles: 'bottle', packs: 'pack', bags: 'bag',
+    cans: 'can', jars: 'jar', loaves: 'loaf', tubs: 'tub', boxes: 'box',
+  };
+  return labels[normalizeUnit(unit)] ?? unit;
+}
+
 function getUnitMeasure(unit: string): UnitMeasure | null {
   const normalized = normalizeUnit(unit);
   const countFamilies: Record<string, string> = {
-    pcs: 'pcs', eggs: 'eggs', avocados: 'avocados', slices: 'slices', cloves: 'cloves',
+    pcs: 'pcs', eggs: 'eggs', avocados: 'avocados', slices: 'slices', cloves: 'cloves', sticks: 'sticks',
     bananas: 'bananas', apples: 'apples', cartons: 'cartons', bottles: 'bottles',
     packs: 'packs', bags: 'bags', cans: 'cans', jars: 'jars', loaves: 'loaves',
     tubs: 'tubs', boxes: 'boxes',
@@ -339,8 +369,10 @@ function isCommonUnit(unit: string) {
 function suggestedUnitsFor(name: string) {
   const normalized = name.toLowerCase();
   if (/\b(milk|juice|water|broth|cream|drink|soda)\b/.test(normalized)) return ['cartons', 'bottles', 'L', 'ml'];
-  if (/\b(egg|eggs)\b/.test(normalized)) return ['eggs', 'dozen', 'pcs'];
-  if (/\b(flour|sugar|rice|oats|salt|cheese|butter)\b/.test(normalized)) return ['g', 'kg', 'cups', 'oz'];
+  if (/\b(egg|eggs)\b/.test(normalized)) return ['cartons', 'eggs', 'dozen', 'pcs'];
+  if (/\bbutter\b/.test(normalized)) return ['sticks', 'boxes', 'packs', 'lb', 'oz', 'g', 'tbsp'];
+  if (/\bcheese\b/.test(normalized)) return ['packs', 'boxes', 'lb', 'oz', 'g', 'cups'];
+  if (/\b(flour|sugar|rice|oats|salt)\b/.test(normalized)) return ['bags', 'lb', 'oz', 'g', 'kg', 'cups'];
   if (/\b(oil|vinegar|sauce)\b/.test(normalized)) return ['ml', 'L', 'tbsp', 'bottles'];
   if (/\b(bread|loaf)\b/.test(normalized)) return ['loaves', 'slices', 'pcs'];
   if (/\b(avocado|avocados)\b/.test(normalized)) return ['avocados', 'pcs', 'bags'];
@@ -350,7 +382,7 @@ function suggestedUnitsFor(name: string) {
 
 function parsePackageSize(size: string | undefined) {
   if (!size) return null;
-  const match = size.trim().match(/^(\d+(?:\.\d+)?)\s*(fl\s?oz|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|lbs?|cups?|tsp|tbsp|pints?|quarts?|gallons?|pcs?|pieces?|eggs?|dozen)$/i);
+  const match = size.trim().match(/^(\d+(?:\.\d+)?)\s*(fl\s?oz|ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|lbs?|cups?|tsp|tbsp|pints?|quarts?|gallons?|pcs?|pieces?|eggs?|dozen)(?:\s+(?:bag|bags|box|boxes|package|packages|pack|packs))?$/i);
   if (!match) return null;
   const unit = normalizeUnit(match[2]);
   const measure = getUnitMeasure(unit);
@@ -484,7 +516,7 @@ function App() {
   const [size, setSize] = useState('');
   const [barcode, setBarcode] = useState('');
   const [category, setCategory] = useState<Category>('Pantry');
-  const [expiry, setExpiry] = useState('2027-01-15');
+  const [expiry, setExpiry] = useState('');
   const [scannerVisible, setScannerVisible] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [recipeModalVisible, setRecipeModalVisible] = useState(false);
@@ -559,7 +591,7 @@ function App() {
     });
   }, [items, search, activeCategory]);
 
-  const expiringSoon = items.filter((item) => daysUntil(item.expiry) >= 0 && daysUntil(item.expiry) <= 7).length;
+  const expiringSoon = items.filter((item) => item.expiry && daysUntil(item.expiry) >= 0 && daysUntil(item.expiry) <= 7).length;
 
   const changeQuantity = (id: string, delta: number) => {
     setItems((current) =>
@@ -590,7 +622,7 @@ function App() {
       Alert.alert('Item name required', 'Enter a name for the pantry item.');
       return;
     }
-    const nextQuantity = Number(quantity);
+    const nextQuantity = parseAmount(quantity.trim());
     if (!Number.isFinite(nextQuantity) || nextQuantity <= 0) {
       Alert.alert('Quantity required', 'Enter a quantity greater than 0.');
       return;
@@ -630,7 +662,7 @@ function App() {
     setSize('');
     setBarcode('');
     setCategory('Pantry');
-    setExpiry(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
+    setExpiry('');
     setModalVisible(true);
   };
 
@@ -869,14 +901,32 @@ function App() {
     setRecipeModalVisible(false);
   };
 
-  const findPantryIngredient = (ingredient: RecipeIngredient) =>
-    items.find((item) => ingredientNamesMatch(item.name, ingredient.name));
+  const findPantryIngredients = (ingredient: RecipeIngredient) =>
+    items
+      .filter((item) => ingredientNamesMatch(item.name, ingredient.name))
+      .sort((first, second) => {
+        const firstCompatible = pantryAmountInUnit(first, ingredient.unit) !== null;
+        const secondCompatible = pantryAmountInUnit(second, ingredient.unit) !== null;
+        if (firstCompatible !== secondCompatible) return firstCompatible ? -1 : 1;
+        const byExpiry = (first.expiry || '9999-12-31').localeCompare(second.expiry || '9999-12-31');
+        if (byExpiry) return byExpiry;
+        const firstExact = normalizeIngredientName(first.name) === normalizeIngredientName(ingredient.name);
+        const secondExact = normalizeIngredientName(second.name) === normalizeIngredientName(ingredient.name);
+        return Number(secondExact) - Number(firstExact);
+      });
+
+  const pantryTotalAmountInUnit = (ingredient: RecipeIngredient) => {
+    const amounts = findPantryIngredients(ingredient)
+      .map((item) => pantryAmountInUnit(item, ingredient.unit))
+      .filter((amount): amount is number => amount !== null);
+    return amounts.length ? amounts.reduce((total, amount) => total + amount, 0) : null;
+  };
 
   const ingredientStatus = (ingredient: RecipeIngredient) => {
-    const item = findPantryIngredient(ingredient);
-    if (!item) return 'Not in pantry';
-    const available = pantryAmountInUnit(item, ingredient.unit);
-    if (available === null) return `Can't compare · have ${item.quantity} ${item.unit}`;
+    const matchingItems = findPantryIngredients(ingredient);
+    if (!matchingItems.length) return 'Not in pantry';
+    const available = pantryTotalAmountInUnit(ingredient);
+    if (available === null) return `Can't compare · have ${matchingItems.map((item) => `${item.quantity} ${item.unit}`).join(', ')}`;
     const remaining = available - ingredient.amount;
     return remaining >= 0
       ? `Have ${formatAmount(available)} ${ingredient.unit}`
@@ -886,8 +936,7 @@ function App() {
   const addMissingToShoppingList = (recipe: Recipe) => {
     let addedCount = 0;
     for (const ingredient of recipe.ingredients) {
-      const item = findPantryIngredient(ingredient);
-      const available = item ? pantryAmountInUnit(item, ingredient.unit) : null;
+      const available = pantryTotalAmountInUnit(ingredient);
       const missing = available === null
         ? ingredient.amount
         : Math.max(0, ingredient.amount - available);
@@ -958,20 +1007,30 @@ function App() {
   const cookRecipe = (recipe: Recipe) => {
     const usage = new Map<string, { amount: number; unit: string }>();
     let unchanged = 0;
+    let short = 0;
     for (const ingredient of recipe.ingredients) {
-      const item = findPantryIngredient(ingredient);
-      const stockAmount = item
-        ? ingredientAmountInStockUnits(item, ingredient.amount, ingredient.unit)
-        : null;
-      if (!item || stockAmount === null) {
-        unchanged += 1;
-        continue;
+      const matchingItems = findPantryIngredients(ingredient);
+      let remaining = ingredient.amount;
+      let comparable = false;
+      for (const item of matchingItems) {
+        const available = pantryAmountInUnit(item, ingredient.unit);
+        if (available === null) continue;
+        comparable = true;
+        const amountToUse = Math.min(remaining, available);
+        const stockAmount = ingredientAmountInStockUnits(item, amountToUse, ingredient.unit);
+        if (stockAmount === null || amountToUse <= 0) continue;
+        const currentUsage = usage.get(item.id);
+        usage.set(item.id, {
+          amount: (currentUsage?.amount ?? 0) + stockAmount,
+          unit: item.unit,
+        });
+        remaining -= amountToUse;
+        if (remaining <= 0.0001) break;
       }
-      const currentUsage = usage.get(item.id);
-      usage.set(item.id, {
-        amount: (currentUsage?.amount ?? 0) + stockAmount,
-        unit: item.unit,
-      });
+      if (!comparable) {
+        unchanged += 1;
+      }
+      else if (remaining > 0.0001) short += 1;
     }
 
     setItems((current) =>
@@ -983,9 +1042,11 @@ function App() {
         .filter((item) => item.quantity > 0),
     );
     addUsedIngredientsToShoppingList(recipe);
-    const detail = unchanged
-      ? ` ${unchanged} ingredient${unchanged === 1 ? '' : 's'} without a matching pantry item and unit were left unchanged.`
-      : '';
+    const details = [
+      unchanged ? `${unchanged} ingredient${unchanged === 1 ? '' : 's'} without a matching pantry item and unit were left unchanged.` : '',
+      short ? ` Available stock was used for ${short} ingredient${short === 1 ? '' : 's'} that were short.` : '',
+    ].filter(Boolean);
+    const detail = details.length ? ` ${details.join(' ')}` : '';
     Alert.alert('Recipe cooked', `Pantry quantities were updated for ${recipe.name}.${detail}`);
   };
 
@@ -1080,7 +1141,7 @@ function App() {
 
             {filteredItems.map((item) => {
               const days = daysUntil(item.expiry);
-              const urgent = days <= 7;
+              const urgent = Boolean(item.expiry) && days <= 7;
               const displayedQuantity = displayInventoryQuantity(item);
               return (
                 <View key={item.id} style={styles.itemCard}>
@@ -1255,24 +1316,65 @@ function App() {
                 <Pressable style={styles.scanButton} onPress={openScanner} disabled={lookupLoading}>
                   <Text style={styles.scanButtonIcon}>▦</Text>
                   <Text style={styles.scanButtonText}>
-                    {lookupLoading ? 'Looking up product…' : barcode ? 'Scan another barcode' : 'Scan UPC / barcode'}
+                    {lookupLoading ? 'Looking up product…' : barcode ? 'Scan another barcode' : 'Scan UPC / barcode (optional)'}
                   </Text>
                 </Pressable>
 
                 {barcode ? <Text style={styles.barcodeLabel}>Barcode: {barcode}</Text> : null}
+                {!barcode ? <Text style={styles.importHint}>No barcode? Skip scanning and enter the item details below.</Text> : null}
 
                 <Text style={styles.fieldLabel}>Item name</Text>
                 <TextInput value={name} onChangeText={changeItemName} placeholder="e.g. Almond milk" placeholderTextColor="#A2A298" style={styles.field} />
 
-                <Text style={styles.fieldLabel}>Quantity in pantry</Text>
-                <TextInput value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" style={styles.field} />
+                <Text style={styles.fieldLabel}>
+                  {getUnitMeasure(unit)?.dimension === 'count' || !getUnitMeasure(unit)
+                    ? `Packages / units on hand (${unit || 'custom'})`
+                    : `Amount on hand (${unit})`}
+                </Text>
+                <TextInput
+                  value={quantity}
+                  onChangeText={setQuantity}
+                  keyboardType="decimal-pad"
+                  placeholder="e.g. 0.5"
+                  placeholderTextColor="#A2A298"
+                  style={styles.field}
+                />
+                {(getUnitMeasure(unit)?.dimension === 'count' || !getUnitMeasure(unit)) && (
+                  <View style={styles.quickAmounts}>
+                    <Text style={styles.quickAmountsLabel}>Quick partial amounts</Text>
+                    {[
+                      { label: '¼', value: '0.25' },
+                      { label: '½', value: '0.5' },
+                      { label: '¾', value: '0.75' },
+                      { label: '1½', value: '1.5' },
+                    ].map((amount) => (
+                      <Pressable key={amount.label} style={styles.quickAmount} onPress={() => setQuantity(amount.value)}>
+                        <Text style={styles.quickAmountText}>{amount.label}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
 
                 <Text style={styles.fieldLabel}>Unit</Text>
                 <UnitSelector value={unit} onChange={(value) => { setUnit(value); setUnitTouched(true); }} suggested={suggestedUnitsFor(name)} />
-                <Text style={styles.importHint}>For cartons or bottles, add the amount inside one package so recipe quantities can be compared.</Text>
-
-                <Text style={styles.fieldLabel}>Package size (optional)</Text>
-                <TextInput value={size} onChangeText={setSize} placeholder="e.g. 1 L or 500 g" placeholderTextColor="#A2A298" style={styles.field} />
+                {getUnitMeasure(unit)?.dimension === 'count' || !getUnitMeasure(unit) ? (
+                  <>
+                    <Text style={styles.importHint}>
+                      Quantity counts the selected units. For a partial package, enter a fraction (½ bag). Enter the contents of ONE unit below, not the total in all packages.
+                    </Text>
+                    <Text style={styles.fieldLabel}>Contents in one {singularUnitLabel(unit)} (optional)</Text>
+                    <TextInput
+                      value={size}
+                      onChangeText={setSize}
+                      placeholder={unit === 'sticks' ? 'e.g. 8 tbsp' : unit === 'cartons' ? 'e.g. 18 eggs' : 'e.g. 8 oz, 5 lb, or 32 tbsp'}
+                      placeholderTextColor="#A2A298"
+                      style={styles.field}
+                    />
+                    <Text style={styles.importHint}>
+                      Example: 4 sticks × 8 tbsp each, or 1 box × 32 tbsp total. Both are comparable with recipe amounts in tablespoons.
+                    </Text>
+                  </>
+                ) : null}
 
                 <Text style={styles.fieldLabel}>Storage</Text>
                 <View style={styles.modalCategories}>
@@ -1288,8 +1390,11 @@ function App() {
                   ))}
                 </View>
 
-                <Text style={styles.fieldLabel}>Expiry date</Text>
+                <Text style={styles.fieldLabel}>Best-by / expiry date (optional)</Text>
                 <TextInput value={expiry} onChangeText={setExpiry} placeholder="YYYY-MM-DD" placeholderTextColor="#A2A298" style={styles.field} />
+                <Text style={styles.importHint}>
+                  Leave blank for items without a date. If the same item has different dates, add each date as a separate entry. Recipes combine matching entries and use the soonest-expiring stock first.
+                </Text>
 
                 <Pressable style={styles.addButton} onPress={addItem}>
                   <Text style={styles.addButtonText}>{editingItemId ? 'Save changes' : 'Add item'}</Text>
@@ -1545,6 +1650,10 @@ const styles = StyleSheet.create({
   modalTitle: { color: '#24251F', fontSize: 23, fontWeight: '800', marginBottom: 18 },
   fieldLabel: { color: '#73766B', fontSize: 12, fontWeight: '800', marginBottom: 7, marginTop: 10 },
   field: { height: 50, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E7E8E1', paddingHorizontal: 14, color: '#24251F', fontSize: 15 },
+  quickAmounts: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7, marginTop: 8 },
+  quickAmountsLabel: { color: '#85877D', fontSize: 11, fontWeight: '700', marginRight: 2 },
+  quickAmount: { minWidth: 38, height: 32, borderRadius: 16, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
+  quickAmountText: { color: '#405638', fontSize: 12, fontWeight: '800' },
   fieldRow: { flexDirection: 'row', gap: 12 },
   fieldHalf: { flex: 1 },
   unitPicker: { marginTop: 2 },
