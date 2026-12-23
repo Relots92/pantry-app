@@ -1489,21 +1489,32 @@ function App() {
         if (!Array.isArray(parsed.items) || !Array.isArray(parsed.recipes)) {
           throw new Error('Not a pantry backup file.');
         }
-        Alert.alert(
-          'Restore backup?',
-          `Replace the current list with ${parsed.items.length} items and ${parsed.recipes.length} recipes from this backup?`,
-          [
-            { text: 'Cancel', style: 'cancel' },
-            {
-              text: 'Restore',
-              onPress: () => {
-                setItems(parsed.items);
-                setRecipes(parsed.recipes);
-                setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
-              },
-            },
-          ],
-        );
+        const applyRestore = () => {
+          setItems(parsed.items);
+          setRecipes(parsed.recipes);
+          setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
+        };
+        const webConfirm = (globalThis as any).confirm;
+        if (typeof webConfirm === 'function') {
+          // React Native Web's Alert ignores button callbacks, so use the
+          // browser's own confirm dialog on web.
+          if (
+            webConfirm(
+              `Replace the current list with ${parsed.items.length} items and ${parsed.recipes.length} recipes from this backup?`,
+            )
+          ) {
+            applyRestore();
+          }
+        } else {
+          Alert.alert(
+            'Restore backup?',
+            `Replace the current list with ${parsed.items.length} items and ${parsed.recipes.length} recipes from this backup?`,
+            [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Restore', onPress: applyRestore },
+            ],
+          );
+        }
       } catch {
         Alert.alert('Could not restore', 'That file does not look like a pantry backup.');
       }
