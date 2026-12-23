@@ -444,6 +444,16 @@ function displayInventoryQuantity(item: PantryItem) {
   return { quantity: formatAmount(item.quantity), unit: item.unit };
 }
 
+function packageContentsOnHand(quantity: string, unit: string, size: string) {
+  const stockUnit = getUnitMeasure(unit);
+  const packageSize = parsePackageSize(size);
+  const packageCount = parseAmount(quantity);
+  if ((stockUnit && stockUnit.dimension !== 'count') || !packageSize || !Number.isFinite(packageCount) || packageCount <= 0) {
+    return null;
+  }
+  return { amount: packageCount * packageSize.amount, unit: packageSize.unit };
+}
+
 function UnitSelector({
   value,
   onChange,
@@ -1075,6 +1085,8 @@ function App() {
     setShoppingEntries((current) => current.filter((entry) => entry.id !== id));
   };
 
+  const contentsRemaining = packageContentsOnHand(quantity, unit, size);
+
   return (
     <SafeAreaProvider>
       <SafeAreaView style={styles.safe} edges={['top']}>
@@ -1328,8 +1340,8 @@ function App() {
 
                 <Text style={styles.fieldLabel}>
                   {getUnitMeasure(unit)?.dimension === 'count' || !getUnitMeasure(unit)
-                    ? `Packages / units on hand (${unit || 'custom'})`
-                    : `Amount on hand (${unit})`}
+                    ? `Amount left in ${unit || 'units'} (including partial)`
+                    : `Amount left (${unit})`}
                 </Text>
                 <TextInput
                   value={quantity}
@@ -1341,12 +1353,14 @@ function App() {
                 />
                 {(getUnitMeasure(unit)?.dimension === 'count' || !getUnitMeasure(unit)) && (
                   <View style={styles.quickAmounts}>
-                    <Text style={styles.quickAmountsLabel}>Quick partial amounts</Text>
+                    <Text style={styles.quickAmountsLabel}>Tap amount left</Text>
                     {[
                       { label: '¼', value: '0.25' },
                       { label: '½', value: '0.5' },
                       { label: '¾', value: '0.75' },
+                      { label: '1', value: '1' },
                       { label: '1½', value: '1.5' },
+                      { label: '1¾', value: '1.75' },
                     ].map((amount) => (
                       <Pressable key={amount.label} style={styles.quickAmount} onPress={() => setQuantity(amount.value)}>
                         <Text style={styles.quickAmountText}>{amount.label}</Text>
@@ -1360,7 +1374,7 @@ function App() {
                 {getUnitMeasure(unit)?.dimension === 'count' || !getUnitMeasure(unit) ? (
                   <>
                     <Text style={styles.importHint}>
-                      Quantity counts the selected units. For a partial package, enter a fraction (½ bag). Enter the contents of ONE unit below, not the total in all packages.
+                      Enter the total you have, including partial packages. For one 5 lb bag that is ¾ full, tap ¾; for one full plus ¾ of another, enter 1¾.
                     </Text>
                     <Text style={styles.fieldLabel}>Contents in one {singularUnitLabel(unit)} (optional)</Text>
                     <TextInput
@@ -1370,6 +1384,11 @@ function App() {
                       placeholderTextColor="#A2A298"
                       style={styles.field}
                     />
+                    {contentsRemaining ? (
+                      <Text style={styles.packagePreview}>
+                        That is {formatAmount(contentsRemaining.amount)} {contentsRemaining.unit} on hand.
+                      </Text>
+                    ) : null}
                     <Text style={styles.importHint}>
                       Example: 4 sticks × 8 tbsp each, or 1 box × 32 tbsp total. Both are comparable with recipe amounts in tablespoons.
                     </Text>
@@ -1654,6 +1673,7 @@ const styles = StyleSheet.create({
   quickAmountsLabel: { color: '#85877D', fontSize: 11, fontWeight: '700', marginRight: 2 },
   quickAmount: { minWidth: 38, height: 32, borderRadius: 16, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
   quickAmountText: { color: '#405638', fontSize: 12, fontWeight: '800' },
+  packagePreview: { color: '#405638', fontSize: 12, fontWeight: '800', marginTop: 7 },
   fieldRow: { flexDirection: 'row', gap: 12 },
   fieldHalf: { flex: 1 },
   unitPicker: { marginTop: 2 },
