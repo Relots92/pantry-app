@@ -573,6 +573,7 @@ function App() {
   const [draftIngredientAmount, setDraftIngredientAmount] = useState('1');
   const [draftIngredientUnit, setDraftIngredientUnit] = useState('pcs');
   const [draftUnitTouched, setDraftUnitTouched] = useState(false);
+  const [editingDraftIngredientId, setEditingDraftIngredientId] = useState<string | null>(null);
   const [recipeImportText, setRecipeImportText] = useState('');
   const [recipeImportUrl, setRecipeImportUrl] = useState('');
   const [recipeImportLoading, setRecipeImportLoading] = useState(false);
@@ -790,6 +791,7 @@ function App() {
     setDraftIngredientAmount('1');
     setDraftIngredientUnit('pcs');
     setDraftUnitTouched(false);
+    setEditingDraftIngredientId(null);
     setRecipeImportText('');
     setRecipeImportUrl('');
     setRecipeModalVisible(true);
@@ -812,19 +814,54 @@ function App() {
     setDraftIngredientAmount('1');
     setDraftIngredientUnit('pcs');
     setDraftUnitTouched(true);
+    setEditingDraftIngredientId(null);
     setRecipeImportText('');
     setRecipeImportUrl(recipe.sourceUrl ?? '');
     setRecipeModalVisible(true);
   };
 
+  const clearDraftIngredientForm = () => {
+    setDraftIngredientName('');
+    setDraftIngredientAmount('1');
+    setDraftIngredientUnit('pcs');
+    setDraftUnitTouched(false);
+    setEditingDraftIngredientId(null);
+  };
+
+  const startEditingDraftIngredient = (ingredient: DraftIngredient) => {
+    setEditingDraftIngredientId(ingredient.id);
+    setDraftIngredientName(ingredient.name);
+    setDraftIngredientAmount(ingredient.amount);
+    setDraftIngredientUnit(ingredient.unit);
+    // Keep the ingredient's existing unit instead of auto-suggesting a new one
+    // when its name is edited.
+    setDraftUnitTouched(true);
+  };
+
+  const removeDraftIngredient = (id: string) => {
+    setDraftIngredients((current) => current.filter((entry) => entry.id !== id));
+    if (editingDraftIngredientId === id) clearDraftIngredientForm();
+  };
+
   const addDraftIngredient = () => {
     const cleanName = draftIngredientName.trim();
-    const amount = Number(draftIngredientAmount);
+    const amount = parseAmount(draftIngredientAmount.trim());
     if (!cleanName || !Number.isFinite(amount) || amount <= 0) {
       Alert.alert('Ingredient details needed', 'Enter an ingredient name and an amount greater than 0.');
       return;
     }
     const cleanUnit = draftIngredientUnit.trim() || 'pcs';
+    if (editingDraftIngredientId) {
+      setDraftIngredients((current) =>
+        current.map((ingredient) =>
+          ingredient.id === editingDraftIngredientId
+            ? { ...ingredient, name: cleanName, amount: `${amount}`, unit: cleanUnit }
+            : ingredient,
+        ),
+      );
+      clearDraftIngredientForm();
+      return;
+    }
     setDraftIngredients((current) => {
       const existing = current.find(
         (ingredient) =>
@@ -847,10 +884,7 @@ function App() {
             },
           ];
     });
-    setDraftIngredientName('');
-    setDraftIngredientAmount('1');
-    setDraftIngredientUnit('pcs');
-    setDraftUnitTouched(false);
+    clearDraftIngredientForm();
   };
 
   const applyImportedRecipe = (text: string, sourceUrl = '') => {
@@ -871,6 +905,7 @@ function App() {
       })),
     );
     setDraftUnitTouched(true);
+    setEditingDraftIngredientId(null);
     if (sourceUrl) setRecipeImportUrl(sourceUrl);
     Alert.alert('Recipe imported', `Found ${imported.ingredients.length} ingredient${imported.ingredients.length === 1 ? '' : 's'}. Review the amounts before saving.`);
     return true;
@@ -908,6 +943,10 @@ function App() {
   };
 
   const saveRecipe = () => {
+    if (editingDraftIngredientId) {
+      Alert.alert('Ingredient edit not saved', 'Tap Update to save your ingredient change, or Cancel to discard it, then save the recipe.');
+      return;
+    }
     const cleanName = recipeName.trim();
     const servings = Number(recipeServings);
     const ingredients = draftIngredients.map((ingredient) => ({
@@ -1516,12 +1555,35 @@ function App() {
                 <TextInput value={recipeServings} onChangeText={setRecipeServings} keyboardType="decimal-pad" style={styles.field} />
 
                 <Text style={styles.fieldLabel}>Ingredients</Text>
+                {draftIngredients.length > 0 ? (
+                  <Text style={styles.importHint}>Tap an ingredient to edit its name, amount, or unit.</Text>
+                ) : null}
                 {draftIngredients.map((ingredient) => (
-                  <View key={ingredient.id} style={styles.draftIngredient}>
-                    <Text style={styles.draftIngredientText}>
-                      {ingredient.amount} {ingredient.unit} {ingredient.name}
-                    </Text>
-                    <Pressable onPress={() => setDraftIngredients((current) => current.filter((entry) => entry.id !== ingredient.id))}>
+                  <View
+                    key={ingredient.id}
+                    style={[
+                      styles.draftIngredient,
+                      editingDraftIngredientId === ingredient.id && styles.draftIngredientEditing,
+                    ]}
+                  >
+                    <Pressable
+                      style={styles.draftIngredientMain}
+                      onPress={() => startEditingDraftIngredient(ingredient)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Edit ${ingredient.amount} ${ingredient.unit} ${ingredient.name}`}
+                    >
+                      <Text style={styles.draftIngredientText}>
+                        {ingredient.amount} {ingredient.unit} {ingredient.name}
+                      </Text>
+                      <Text style={styles.editIngredientText}>
+                        {editingDraftIngredientId === ingredient.id ? 'Editing' : 'Edit'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => removeDraftIngredient(ingredient.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${ingredient.name}`}
+                    >
                       <Text style={styles.removeIngredientText}>×</Text>
                     </Pressable>
                   </View>
@@ -1549,8 +1611,13 @@ function App() {
                     />
                   </View>
                   <Pressable style={styles.addIngredientButton} onPress={addDraftIngredient}>
-                    <Text style={styles.addIngredientText}>Add</Text>
+                    <Text style={styles.addIngredientText}>{editingDraftIngredientId ? 'Update' : 'Add'}</Text>
                   </Pressable>
+                  {editingDraftIngredientId ? (
+                    <Pressable style={styles.cancelIngredientButton} onPress={clearDraftIngredientForm}>
+                      <Text style={styles.cancelIngredientText}>Cancel</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
                 <Text style={styles.fieldLabel}>Ingredient unit</Text>
                 <UnitSelector
@@ -1725,8 +1792,13 @@ const styles = StyleSheet.create({
   modalCategoryTextActive: { color: '#263B2B' },
   removeItemButton: { alignItems: 'center', paddingVertical: 14 },
   removeItemText: { color: '#B64B3F', fontSize: 14, fontWeight: '700' },
-  draftIngredient: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#EDEEE7' },
-  draftIngredientText: { color: '#42443C', fontSize: 13, fontWeight: '600' },
+  draftIngredient: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#EDEEE7', borderRadius: 10, paddingHorizontal: 6 },
+  draftIngredientEditing: { backgroundColor: '#E8EFDF' },
+  draftIngredientMain: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, paddingRight: 8 },
+  draftIngredientText: { flex: 1, color: '#42443C', fontSize: 13, fontWeight: '600' },
+  editIngredientText: { color: '#4F6B45', fontSize: 12, fontWeight: '800', paddingLeft: 8 },
+  cancelIngredientButton: { height: 50, minWidth: 64, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  cancelIngredientText: { color: '#8D8E84', fontSize: 13, fontWeight: '700' },
   removeIngredientText: { color: '#B64B3F', fontSize: 24, paddingHorizontal: 8 },
   ingredientInputRow: { alignItems: 'center', marginTop: 8 },
   ingredientNameField: { flex: 1 },
