@@ -816,6 +816,8 @@ function App() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [shoppingEntries, setShoppingEntries] = useState<ShoppingEntry[]>([]);
   const [restoreMessage, setRestoreMessage] = useState('');
+  const [pasteBackupVisible, setPasteBackupVisible] = useState(false);
+  const [pasteBackupText, setPasteBackupText] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<'All' | Category>('All');
@@ -1473,6 +1475,32 @@ function App() {
     (globalThis as any).URL.revokeObjectURL(url);
   };
 
+  const restoreBackupText = (text: string) => {
+    const parsed = JSON.parse(text);
+    if (!Array.isArray(parsed.items) || !Array.isArray(parsed.recipes)) {
+      throw new Error('Not a pantry backup.');
+    }
+    setItems(parsed.items);
+    setRecipes(parsed.recipes);
+    setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
+    setRestoreMessage(
+      `Backup restored: loaded ${parsed.items.length} items and ${parsed.recipes.length} recipes. Check the Recipes tab.`,
+    );
+  };
+
+  const restorePastedBackup = () => {
+    try {
+      restoreBackupText(pasteBackupText.trim());
+      setPasteBackupVisible(false);
+      setPasteBackupText('');
+    } catch (error) {
+      setRestoreMessage(
+        `Could not restore the pasted backup. ${error instanceof Error ? error.message : ''}`,
+      );
+      setPasteBackupVisible(false);
+    }
+  };
+
   const importBackup = () => {
     const webDocument = (globalThis as any).document;
     if (!webDocument) {
@@ -1486,21 +1514,7 @@ function App() {
       const file = input.files?.[0];
       if (!file) return;
       try {
-        const parsed = JSON.parse(await file.text());
-        if (!Array.isArray(parsed.items) || !Array.isArray(parsed.recipes)) {
-          throw new Error('Not a pantry backup file.');
-        }
-        const applyRestore = () => {
-          setItems(parsed.items);
-          setRecipes(parsed.recipes);
-          setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
-          setRestoreMessage(
-            `Backup restored: loaded ${parsed.items.length} items and ${parsed.recipes.length} recipes. Check the Recipes tab.`,
-          );
-        };
-        // Selecting the file is the confirmation; browser confirm dialogs
-        // are unreliable in home-screen web apps, so restore immediately.
-        applyRestore();
+        restoreBackupText(await file.text());
       } catch (error) {
         setRestoreMessage(
           `Could not restore that file. ${error instanceof Error ? error.message : ''}`,
@@ -1558,13 +1572,16 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 4</Text>
+            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 5</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
               </Pressable>
               <Pressable style={styles.backupButton} onPress={importBackup}>
                 <Text style={styles.backupButtonText}>Restore backup</Text>
+              </Pressable>
+              <Pressable style={styles.backupButton} onPress={() => setPasteBackupVisible(true)}>
+                <Text style={styles.backupButtonText}>Paste backup</Text>
               </Pressable>
             </View>
 
@@ -1769,6 +1786,30 @@ function App() {
             <Text style={[styles.tabText, activeTab === 'Shopping' && styles.tabTextActive]}>Shopping</Text>
           </Pressable>
         </View>
+
+        <Modal visible={pasteBackupVisible} animationType="slide" transparent onRequestClose={() => setPasteBackupVisible(false)}>
+          <Pressable style={styles.modalBackdrop} onPress={() => setPasteBackupVisible(false)}>
+            <Pressable style={styles.modalSheet} onPress={() => undefined}>
+              <View style={styles.modalHandle} />
+              <Text style={styles.modalTitle}>Paste backup</Text>
+              <Text style={styles.importHint}>Paste the full backup text, then tap Restore pasted backup. This replaces the current items, recipes, and shopping list.</Text>
+              <TextInput
+                value={pasteBackupText}
+                onChangeText={setPasteBackupText}
+                placeholder="Paste backup text here"
+                placeholderTextColor="#A2A298"
+                style={[styles.field, styles.importTextField]}
+                multiline
+                textAlignVertical="top"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <Pressable style={styles.addButton} onPress={restorePastedBackup}>
+                <Text style={styles.addButtonText}>Restore pasted backup</Text>
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
 
         <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
           <Pressable style={styles.modalBackdrop} onPress={() => setModalVisible(false)}>
