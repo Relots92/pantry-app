@@ -393,7 +393,7 @@ function isCommonUnit(unit: string) {
 function suggestedUnitsFor(name: string) {
   const normalized = name.toLowerCase();
   if (/\b(milk|juice|water|broth|cream|drink|soda)\b/.test(normalized)) return ['cartons', 'bottles', 'L', 'ml'];
-  if (/\b(egg|eggs)\b/.test(normalized)) return ['cartons', 'eggs', 'dozen', 'pcs'];
+  if (/\b(egg|eggs)\b/.test(normalized)) return ['eggs', 'cartons', 'dozen', 'pcs'];
   if (/\bbutter\b/.test(normalized)) return ['sticks', 'boxes', 'packs', 'lb', 'oz', 'g', 'tbsp'];
   if (/\bcheese\b/.test(normalized)) return ['packs', 'boxes', 'lb', 'oz', 'g', 'cups'];
   if (/\b(flour|sugar|rice|oats|salt)\b/.test(normalized)) return ['bags', 'lb', 'oz', 'g', 'kg', 'cups'];
@@ -475,7 +475,15 @@ function parsePackageSize(size: string | undefined, name?: string, stockUnit?: s
       candidate.match(new RegExp(`\\b(\\d+(?:\\.\\d+)?)\\s*-?\\s*${unitPattern}\\b`, 'i'));
     if (match) break;
   }
-  if (!match) return allowEstimated ? estimatedPackageSize(name, stockUnit) : null;
+  if (!match) {
+    // A bare number in the size field for a carton of eggs means that many
+    // eggs per carton, e.g. Contents "18" on an 18-count carton.
+    const bare = size?.trim().match(/^(\d+(?:\.\d+)?)$/);
+    if (bare && (normalizeUnit(stockUnit ?? '') === 'cartons' || /\beggs?\b/i.test(name ?? ''))) {
+      return { amount: Number(bare[1]), unit: 'eggs', measure: { dimension: 'count' as const, factor: 1, family: 'eggs' }, estimated: false };
+    }
+    return allowEstimated ? estimatedPackageSize(name, stockUnit) : null;
+  }
   const unit = normalizeUnit(match[2]);
   const measure = getUnitMeasure(unit);
   const displayUnit = displayUnitLabel(unit);
@@ -1572,7 +1580,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 5</Text>
+            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 6</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
