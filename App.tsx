@@ -1493,6 +1493,10 @@ function App() {
           setItems(parsed.items);
           setRecipes(parsed.recipes);
           setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
+          Alert.alert(
+            'Backup restored',
+            `Loaded ${parsed.items.length} items and ${parsed.recipes.length} recipes. Check the Recipes tab.`,
+          );
         };
         const webConfirm = (globalThis as any).confirm;
         if (typeof webConfirm === 'function') {
@@ -1515,8 +1519,11 @@ function App() {
             ],
           );
         }
-      } catch {
-        Alert.alert('Could not restore', 'That file does not look like a pantry backup.');
+      } catch (error) {
+        Alert.alert(
+          'Could not restore',
+          `That file could not be read as a pantry backup. ${error instanceof Error ? error.message : ''}`,
+        );
       }
     };
     input.click();
