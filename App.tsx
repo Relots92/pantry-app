@@ -857,15 +857,26 @@ function App() {
       .then(([storedItems, storedRecipes, storedShopping]) => {
         if (storedItems) {
           const savedItems: PantryItem[] = JSON.parse(storedItems);
-          setItems(
-            savedItems.map((item) => {
-              const normalizedName = normalizeIngredientName(item.name);
-              if (normalizeUnit(item.unit) !== 'pcs' && normalizeUnit(item.unit) !== 'pc') return item;
-              if (normalizedName === 'egg') return { ...item, unit: 'eggs' };
-              if (normalizedName === 'avocado') return { ...item, unit: 'avocados' };
-              return item;
-            }),
-          );
+          const isStoredSample =
+            savedItems.length === starterItems.length &&
+            savedItems.every(
+              (item, index) => item.id === starterItems[index].id && item.name === starterItems[index].name,
+            );
+          if (isStoredSample) {
+            // Sample data seeded by an older version into a cleared browser.
+            // Drop it instead of presenting it as the user's real list.
+            setItems([]);
+          } else {
+            setItems(
+              savedItems.map((item) => {
+                const normalizedName = normalizeIngredientName(item.name);
+                if (normalizeUnit(item.unit) !== 'pcs' && normalizeUnit(item.unit) !== 'pc') return item;
+                if (normalizedName === 'egg') return { ...item, unit: 'eggs' };
+                if (normalizedName === 'avocado') return { ...item, unit: 'avocados' };
+                return item;
+              }),
+            );
+          }
         }
         if (storedRecipes) setRecipes(JSON.parse(storedRecipes));
         if (storedShopping) setShoppingEntries(JSON.parse(storedShopping));
