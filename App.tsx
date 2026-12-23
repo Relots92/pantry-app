@@ -1558,7 +1558,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 3</Text>
+            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 4</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
