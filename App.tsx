@@ -815,6 +815,7 @@ function App() {
   const [items, setItems] = useState<PantryItem[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [shoppingEntries, setShoppingEntries] = useState<ShoppingEntry[]>([]);
+  const [restoreMessage, setRestoreMessage] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<'All' | Category>('All');
@@ -1493,18 +1494,16 @@ function App() {
           setItems(parsed.items);
           setRecipes(parsed.recipes);
           setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
-          Alert.alert(
-            'Backup restored',
-            `Loaded ${parsed.items.length} items and ${parsed.recipes.length} recipes. Check the Recipes tab.`,
+          setRestoreMessage(
+            `Backup restored: loaded ${parsed.items.length} items and ${parsed.recipes.length} recipes. Check the Recipes tab.`,
           );
         };
         // Selecting the file is the confirmation; browser confirm dialogs
         // are unreliable in home-screen web apps, so restore immediately.
         applyRestore();
       } catch (error) {
-        Alert.alert(
-          'Could not restore',
-          `That file could not be read as a pantry backup. ${error instanceof Error ? error.message : ''}`,
+        setRestoreMessage(
+          `Could not restore that file. ${error instanceof Error ? error.message : ''}`,
         );
       }
     };
@@ -1554,6 +1553,12 @@ function App() {
               </View>
             ) : null}
 
+            {restoreMessage ? (
+              <View style={styles.restoreBanner}>
+                <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
+              </View>
+            ) : null}
+            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 3</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -2065,6 +2070,9 @@ const styles = StyleSheet.create({
   sampleBannerText: { color: '#7A4A12', fontSize: 12, lineHeight: 17 },
   sampleBannerButton: { alignSelf: 'flex-start', marginTop: 10, backgroundColor: '#FFFFFF', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   sampleBannerButtonText: { color: '#7A4A12', fontSize: 12, fontWeight: '800' },
+  restoreBanner: { backgroundColor: '#E8EFDF', borderRadius: 16, padding: 14, marginBottom: 12 },
+  restoreBannerText: { color: '#263B2B', fontSize: 13, fontWeight: '700', lineHeight: 18 },
+  versionText: { color: '#9A9A91', fontSize: 11, marginBottom: 8 },
   backupRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
   backupButton: { flex: 1, height: 40, borderRadius: 12, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center' },
   backupButtonText: { color: '#263B2B', fontSize: 12, fontWeight: '800' },
