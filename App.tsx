@@ -44,6 +44,13 @@ type Recipe = {
   sourceUrl?: string;
 };
 
+type ShoppingContribution = {
+  quantity: number;
+  unit: string;
+  recipeName: string;
+  kind: 'missing' | 'restock';
+};
+
 type ShoppingEntry = {
   id: string;
   recipeId: string;
@@ -53,6 +60,11 @@ type ShoppingEntry = {
   unit: string;
   kind: 'missing' | 'restock';
   checked: boolean;
+  // Combined entries: every recipe that needs this ingredient, and how
+  // much each one contributes (keyed by recipe:ingredient:kind), so
+  // re-adding the same recipe does not double-count.
+  sources?: string[];
+  contributions?: Record<string, ShoppingContribution>;
 };
 
 type DraftIngredient = {
@@ -258,6 +270,10 @@ function normalizeIngredientName(name: string) {
     // Drop prep notes after a comma or in parentheses: "brown sugar, lightly packed"
     .replace(/\([^)]*\)/g, ' ')
     .split(',')[0]
+    .replace(/’/g, "'")
+    // Brand / store names don't change what the item is:
+    // "Land O'Lakes unsalted butter" and "Giant eggs" are butter and eggs.
+    .replace(/\b(?:land o'?lakes|challenge|kerrygold|plugra|domino|c and h|king arthur|gold medal|pillsbury|betty crocker|duncan hines|philadelphia|kraft|nestle|toll house|ghirardelli|hershey'?s?|guittard|mccormick|morton|diamond crystal|arm and hammer|rumford|clabber girl|bob'?s red mill|arrowhead mills|quaker|jif|skippy|smucker'?s?|heinz|hunt'?s|progresso|barilla|de cecco|bertolli|filippo berio|california olive ranch|tabasco|frank'?s redhot|cholula|hidden valley|hellmann'?s|best foods|duke'?s|french'?s|grey poupon|kikkoman|lee kum kee|huy fong|annie'?s|horizon|organic valley|fairlife|silk|oatly|chobani|fage|dannon|yoplait|tillamook|cabot|sargento|boar'?s head|oscar mayer|hormel|tyson|perdue|foster farms|giant|weis|aldi|lidl|walmart|target|kroger|publix|safeway|shoprite|acme|wegmans|trader joe'?s|whole foods|365|simply nature|friendly farms|burman'?s|happy farms|great value|market pantry|good and gather|favorite day|kirkland signature|member'?s mark|nature'?s promise|bowl and basket|taste of inspirations|signature select|lucerne|first street|best choice|food club|shurfine|essential everyday|hy-top|white rose)\b/g, ' ')
     // Canonical names for the same ingredient written different ways
     .replace(/\b(?:light|dark) brown sugar\b/g, 'brown sugar')
     .replace(/\b(?:granulated|caster|superfine) sugar\b/g, 'sugar')
@@ -704,6 +720,82 @@ function convertMeasureAmount(amount: number, from: UnitMeasure, to: UnitMeasure
   return null;
 }
 
+function shoppingDisplayName(name: string) {
+  const normalized = normalizeIngredientName(name);
+  if (!normalized) return name;
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+}
+
+function convertShoppingQuantity(quantity: number, fromUnit: string, toUnit: string, ingredientName: string) {
+  if (normalizeUnit(fromUnit) === normalizeUnit(toUnit)) return quantity;
+  const from = getUnitMeasure(fromUnit);
+  const to = getUnitMeasure(toUnit);
+  if (!from || !to) return null;
+  return convertMeasureAmount(quantity, from, to, ingredientName);
+}
+
+// Combine shopping entries for the same ingredient across recipes.
+// Names only need to match loosely (salted vs unsalted butter, brand
+// name vs none) via ingredientNamesMatch, and quantities are converted
+// into the first entry's unit before totaling.
+function mergeShoppingEntries(entries: ShoppingEntry[]): ShoppingEntry[] {
+  const merged: ShoppingEntry[] = [];
+  for (const entry of entries) {
+    const contributions: Record<string, ShoppingContribution> = entry.contributions ?? {
+      [entry.id]: {
+        quantity: entry.quantity,
+        unit: entry.unit,
+        recipeName: entry.recipeName,
+        kind: entry.kind,
+      },
+    };
+    const group = merged.find(
+      (candidate) =>
+        ingredientNamesMatch(candidate.ingredientName, entry.ingredientName) &&
+        convertShoppingQuantity(entry.quantity, entry.unit, candidate.unit, entry.ingredientName) !== null,
+    );
+    if (!group) {
+      merged.push({
+        ...entry,
+        ingredientName: shoppingDisplayName(entry.ingredientName),
+        sources: entry.sources ?? [entry.recipeName],
+        contributions,
+      });
+      continue;
+    }
+    group.contributions = { ...(group.contributions ?? {}) };
+    for (const [key, contribution] of Object.entries(contributions)) {
+      const existing = group.contributions[key];
+      if (!existing) {
+        group.contributions[key] = contribution;
+      } else {
+        const converted = convertShoppingQuantity(
+          contribution.quantity, contribution.unit, existing.unit, entry.ingredientName,
+        );
+        group.contributions[key] = {
+          ...existing,
+          quantity: Math.max(existing.quantity, converted ?? contribution.quantity),
+        };
+      }
+    }
+    group.sources = [...new Set([...(group.sources ?? [group.recipeName]), ...(entry.sources ?? [entry.recipeName])])];
+    group.recipeName = group.sources.join(', ');
+    group.checked = group.checked && entry.checked;
+    if (entry.kind === 'missing') group.kind = 'missing';
+  }
+  for (const group of merged) {
+    let total = 0;
+    for (const contribution of Object.values(group.contributions ?? {})) {
+      const converted = convertShoppingQuantity(
+        contribution.quantity, contribution.unit, group.unit, group.ingredientName,
+      );
+      if (converted !== null) total += converted;
+    }
+    group.quantity = roundShoppingQuantity(total);
+  }
+  return merged.filter((entry) => entry.quantity > 0);
+}
+
 function pantryAmountInUnit(item: PantryItem, targetUnit: string) {
   const target = getUnitMeasure(targetUnit);
   if (!target) {
@@ -891,7 +983,7 @@ function App() {
           }
         }
         if (storedRecipes) setRecipes(JSON.parse(storedRecipes));
-        if (storedShopping) setShoppingEntries(JSON.parse(storedShopping));
+        if (storedShopping) setShoppingEntries(mergeShoppingEntries(JSON.parse(storedShopping)));
       })
       .catch(() => Alert.alert('Storage unavailable', 'Saved pantry and recipe data could not be loaded.'))
       .finally(() => setLoaded(true));
@@ -1313,6 +1405,7 @@ function App() {
 
   const addMissingToShoppingList = (recipe: Recipe) => {
     let addedCount = 0;
+    const additions: ShoppingEntry[] = [];
     for (const ingredient of recipe.ingredients) {
       const available = pantryTotalAmountInUnit(ingredient);
       // If it's in the pantry but the units can't be compared (e.g. recipe
@@ -1326,30 +1419,37 @@ function App() {
       );
       if (missing <= 0) continue;
       addedCount += 1;
-      const id = `${recipe.id}:${ingredient.id}:missing`;
-      setShoppingEntries((current) => {
-        const existing = current.find((entry) => entry.id === id);
-        if (existing) {
-          return current.map((entry) =>
-            entry.id === id
-              ? { ...entry, quantity: Math.max(entry.quantity, missing), checked: false }
-              : entry,
-          );
-        }
-        return [
-          ...current,
-          {
-            id,
-            recipeId: recipe.id,
-            recipeName: recipe.name,
-            ingredientName: ingredient.name,
+      const contributionId = `${recipe.id}:${ingredient.id}:missing`;
+      additions.push({
+        id: contributionId,
+        recipeId: recipe.id,
+        recipeName: recipe.name,
+        ingredientName: ingredient.name,
+        quantity: missing,
+        unit: ingredient.unit,
+        kind: 'missing',
+        checked: false,
+        sources: [recipe.name],
+        contributions: {
+          [contributionId]: {
             quantity: missing,
             unit: ingredient.unit,
+            recipeName: recipe.name,
             kind: 'missing',
-            checked: false,
           },
-        ];
+        },
       });
+    }
+    if (additions.length) {
+      setShoppingEntries((current) =>
+        mergeShoppingEntries([...current, ...additions]).map((entry) =>
+          additions.some((addition) =>
+            ingredientNamesMatch(entry.ingredientName, addition.ingredientName),
+          )
+            ? { ...entry, checked: false }
+            : entry,
+        ),
+      );
     }
     Alert.alert(
       addedCount ? 'Shopping list updated' : 'You have what you need',
@@ -1360,17 +1460,32 @@ function App() {
   };
 
   const addUsedIngredientsToShoppingList = (recipe: Recipe) => {
-    for (const ingredient of recipe.ingredients) {
-      const restockId = `${recipe.id}:${ingredient.id}:restock`;
-      const missingId = `${recipe.id}:${ingredient.id}:missing`;
-      setShoppingEntries((current) => {
-        const plannedMissing = current.find((entry) => entry.id === missingId);
-        const existingRestock = current.find((entry) => entry.id === restockId);
-        const restockQuantity = roundShoppingQuantity(Math.max(
-          plannedMissing?.quantity ?? 0,
-          (existingRestock?.quantity ?? 0) + ingredient.amount,
-        ));
-        const restockEntry: ShoppingEntry = {
+    setShoppingEntries((current) => {
+      let next = current;
+      for (const ingredient of recipe.ingredients) {
+        const missingId = `${recipe.id}:${ingredient.id}:missing`;
+        const restockId = `${recipe.id}:${ingredient.id}:restock`;
+        // Drop this recipe's planned-missing contribution; the restock
+        // contribution below replaces it.
+        next = next
+          .map((entry) => {
+            if (!entry.contributions?.[missingId]) return entry;
+            const contributions = { ...entry.contributions };
+            delete contributions[missingId];
+            return { ...entry, contributions };
+          })
+          .filter((entry) => Object.keys(entry.contributions ?? {}).length > 0);
+        const existingRestock = next
+          .flatMap((entry) => Object.entries(entry.contributions ?? {}))
+          .find(([key]) => key === restockId)?.[1];
+        const restockQuantity = roundShoppingQuantity(
+          (existingRestock
+            ? convertShoppingQuantity(existingRestock.quantity, existingRestock.unit, ingredient.unit, ingredient.name) ?? 0
+            : 0) + ingredient.amount,
+        );
+        next = mergeShoppingEntries([
+          ...next,
+          {
             id: restockId,
             recipeId: recipe.id,
             recipeName: recipe.name,
@@ -1379,13 +1494,20 @@ function App() {
             unit: ingredient.unit,
             kind: 'restock',
             checked: false,
-          };
-        const withoutPreviousEntries = current.filter(
-          (entry) => entry.id !== missingId && entry.id !== restockId,
-        );
-        return [...withoutPreviousEntries, restockEntry];
-      });
-    }
+            sources: [recipe.name],
+            contributions: {
+              [restockId]: {
+                quantity: restockQuantity,
+                unit: ingredient.unit,
+                recipeName: recipe.name,
+                kind: 'restock',
+              },
+            },
+          },
+        ]);
+      }
+      return next;
+    });
   };
 
   const cookRecipe = (recipe: Recipe) => {
@@ -1491,7 +1613,7 @@ function App() {
     }
     setItems(parsed.items);
     setRecipes(parsed.recipes);
-    setShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []);
+    setShoppingEntries(mergeShoppingEntries(Array.isArray(parsed.shoppingEntries) ? parsed.shoppingEntries : []));
     setRestoreMessage(
       `Backup restored: loaded ${parsed.items.length} items and ${parsed.recipes.length} recipes. Check the Recipes tab.`,
     );
@@ -1581,7 +1703,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 7</Text>
+            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 8</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -1753,7 +1875,8 @@ function App() {
                     {formatAmount(roundShoppingQuantity(entry.quantity))} {entry.unit} {entry.ingredientName}
                   </Text>
                   <Text style={styles.shoppingItemSource}>
-                    {entry.kind === 'missing' ? 'Needed for' : 'Restock after'} {entry.recipeName}
+                    {entry.kind === 'missing' ? 'Needed for' : 'Restock after'}{' '}
+                    {(entry.sources ?? [entry.recipeName]).join(', ')}
                   </Text>
                 </View>
                 <Pressable onPress={() => removeShoppingEntry(entry.id)} accessibilityLabel={`Remove ${entry.ingredientName} from shopping list`}>
