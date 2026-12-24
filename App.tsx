@@ -1657,6 +1657,14 @@ function App() {
 
   const contentsRemaining = packageContentsOnHand(quantity, unit, size, name);
 
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+  const greeting =
+    now.getHours() < 12 ? 'Good morning' : now.getHours() < 17 ? 'Good afternoon' : 'Good evening';
+
   return (
     <SafeAreaProvider>
       <SafeAreaView style={styles.safe} edges={['top']}>
@@ -1664,11 +1672,8 @@ function App() {
         <View style={styles.header}>
           <View>
             <Text style={styles.kicker}>MY PANTRY</Text>
-            <Text style={styles.title}>Good morning</Text>
+            <Text style={styles.title}>{greeting}</Text>
           </View>
-          <Pressable style={styles.avatar} onPress={() => Alert.alert('Profile', 'Pantry for Alex')}>
-            <Text style={styles.avatarText}>A</Text>
-          </Pressable>
         </View>
 
         {activeTab === 'Inventory' ? (
@@ -1703,7 +1708,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 23, 2026 · restore fix 8</Text>
+            <Text style={styles.versionText}>Version Dec 24, 2026 · fix 9</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -2229,8 +2234,6 @@ const styles = StyleSheet.create({
   header: { height: 96, paddingHorizontal: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   kicker: { color: '#9A9A91', fontSize: 11, fontWeight: '800', letterSpacing: 1.8, marginBottom: 4 },
   title: { color: '#1E1F1A', fontSize: 28, fontWeight: '800', letterSpacing: -0.7 },
-  avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#E8CFC2', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF' },
-  avatarText: { color: '#5A3829', fontSize: 17, fontWeight: '800' },
   content: { paddingHorizontal: 20, paddingBottom: 150 },
   summaryRow: { flexDirection: 'row', gap: 12, marginBottom: 18 },
   summaryCard: { flex: 1, height: 112, borderRadius: 20, backgroundColor: '#E3EDD8', padding: 14 },
