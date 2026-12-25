@@ -916,6 +916,7 @@ function App() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [shoppingEntries, setShoppingEntries] = useState<ShoppingEntry[]>([]);
   const [restoreMessage, setRestoreMessage] = useState('');
+  const [recipeMessage, setRecipeMessage] = useState('');
   const [pasteBackupVisible, setPasteBackupVisible] = useState(false);
   const [pasteBackupText, setPasteBackupText] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -1459,55 +1460,38 @@ function App() {
     );
   };
 
-  const addUsedIngredientsToShoppingList = (recipe: Recipe) => {
-    setShoppingEntries((current) => {
-      let next = current;
-      for (const ingredient of recipe.ingredients) {
-        const missingId = `${recipe.id}:${ingredient.id}:missing`;
-        const restockId = `${recipe.id}:${ingredient.id}:restock`;
-        // Drop this recipe's planned-missing contribution; the restock
-        // contribution below replaces it.
-        next = next
+  // Once a recipe is baked/cooked it stays saved, but it stops counting
+  // toward the shopping-list totals: drop this recipe's contributions
+  // (missing and restock) so combined entries shrink to what the other
+  // recipes still need.
+  const clearRecipeFromShoppingList = (recipe: Recipe) => {
+    const contributionIds = new Set(
+      recipe.ingredients.flatMap((ingredient) => [
+        `${recipe.id}:${ingredient.id}:missing`,
+        `${recipe.id}:${ingredient.id}:restock`,
+      ]),
+    );
+    setShoppingEntries((current) =>
+      mergeShoppingEntries(
+        current
           .map((entry) => {
-            if (!entry.contributions?.[missingId]) return entry;
-            const contributions = { ...entry.contributions };
-            delete contributions[missingId];
-            return { ...entry, contributions };
+            const contributions = Object.fromEntries(
+              Object.entries(entry.contributions ?? {}).filter(
+                ([key]) => !contributionIds.has(key),
+              ),
+            );
+            const remaining = Object.values(contributions);
+            return {
+              ...entry,
+              contributions,
+              sources: [...new Set(remaining.map((c) => c.recipeName))],
+              recipeName: [...new Set(remaining.map((c) => c.recipeName))].join(', '),
+              kind: remaining.some((c) => c.kind === 'missing') ? 'missing' as const : 'restock' as const,
+            };
           })
-          .filter((entry) => Object.keys(entry.contributions ?? {}).length > 0);
-        const existingRestock = next
-          .flatMap((entry) => Object.entries(entry.contributions ?? {}))
-          .find(([key]) => key === restockId)?.[1];
-        const restockQuantity = roundShoppingQuantity(
-          (existingRestock
-            ? convertShoppingQuantity(existingRestock.quantity, existingRestock.unit, ingredient.unit, ingredient.name) ?? 0
-            : 0) + ingredient.amount,
-        );
-        next = mergeShoppingEntries([
-          ...next,
-          {
-            id: restockId,
-            recipeId: recipe.id,
-            recipeName: recipe.name,
-            ingredientName: ingredient.name,
-            quantity: restockQuantity,
-            unit: ingredient.unit,
-            kind: 'restock',
-            checked: false,
-            sources: [recipe.name],
-            contributions: {
-              [restockId]: {
-                quantity: restockQuantity,
-                unit: ingredient.unit,
-                recipeName: recipe.name,
-                kind: 'restock',
-              },
-            },
-          },
-        ]);
-      }
-      return next;
-    });
+          .filter((entry) => Object.keys(entry.contributions ?? {}).length > 0),
+      ),
+    );
   };
 
   const cookRecipe = (recipe: Recipe) => {
@@ -1547,13 +1531,13 @@ function App() {
         })
         .filter((item) => item.quantity > 0),
     );
-    addUsedIngredientsToShoppingList(recipe);
+    clearRecipeFromShoppingList(recipe);
     const details = [
       unchanged ? `${unchanged} ingredient${unchanged === 1 ? '' : 's'} without a matching pantry item and unit were left unchanged.` : '',
       short ? ` Available stock was used for ${short} ingredient${short === 1 ? '' : 's'} that were short.` : '',
     ].filter(Boolean);
     const detail = details.length ? ` ${details.join(' ')}` : '';
-    Alert.alert('Recipe cooked', `Pantry quantities were updated for ${recipe.name}.${detail}`);
+    setRecipeMessage(`Baked/cooked ${recipe.name}: ingredients were taken out of your pantry counts, and the recipe no longer counts toward shopping-list totals. The recipe stays saved.${detail}`);
   };
 
   const removeItem = (item: PantryItem) => {
@@ -1708,7 +1692,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 24, 2026 · fix 9</Text>
+            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 10</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -1808,6 +1792,11 @@ function App() {
               <Text style={styles.itemCount}>{recipes.length} recipes</Text>
             </View>
             <Text style={styles.recipeIntro}>See what you can make with the ingredients in your pantry.</Text>
+            {recipeMessage ? (
+              <View style={styles.restoreBanner}>
+                <Text style={styles.restoreBannerText}>{recipeMessage}</Text>
+              </View>
+            ) : null}
             {recipes.map((recipe) => (
               <View key={recipe.id} style={styles.recipeCard}>
                 <View style={styles.recipeHeader}>
@@ -1865,7 +1854,7 @@ function App() {
               <Text style={styles.sectionTitle}>Shopping list</Text>
               <Text style={styles.itemCount}>{shoppingEntries.filter((entry) => !entry.checked).length} to get</Text>
             </View>
-            <Text style={styles.recipeIntro}>Missing recipe ingredients and items to restock after cooking.</Text>
+            <Text style={styles.recipeIntro}>Missing recipe ingredients, combined across recipes. Baked/cooked recipes drop off these totals.</Text>
             {shoppingEntries.map((entry) => (
               <View key={entry.id} style={[styles.shoppingCard, entry.checked && styles.shoppingCardChecked]}>
                 <Pressable
@@ -1893,7 +1882,7 @@ function App() {
               <View style={styles.emptyState}>
                 <Text style={styles.emptyEmoji}>🛒</Text>
                 <Text style={styles.emptyTitle}>Your list is clear</Text>
-                <Text style={styles.emptyText}>Check a recipe to add what’s missing, or cook one to add ingredients to restock.</Text>
+                <Text style={styles.emptyText}>Check a recipe to add what’s missing.</Text>
               </View>
             )}
           </ScrollView>
