@@ -42,6 +42,9 @@ type Recipe = {
   instructions: string;
   ingredients: RecipeIngredient[];
   sourceUrl?: string;
+  // Whether this recipe currently counts toward shopping-list totals.
+  // Turn it on when ready to use the recipe; baking turns it off.
+  countTowardTotals?: boolean;
 };
 
 type ShoppingContribution = {
@@ -1354,6 +1357,7 @@ function App() {
     }
 
     const savedRecipe: Recipe = {
+      countTowardTotals: recipes.find((recipe) => recipe.id === editingRecipeId)?.countTowardTotals,
       id: editingRecipeId ?? `${Date.now()}`,
       name: cleanName,
       servings,
@@ -1441,6 +1445,9 @@ function App() {
         },
       });
     }
+    setRecipes((current) =>
+      current.map((entry) => (entry.id === recipe.id ? { ...entry, countTowardTotals: true } : entry)),
+    );
     if (additions.length) {
       setShoppingEntries((current) =>
         mergeShoppingEntries([...current, ...additions]).map((entry) =>
@@ -1492,6 +1499,28 @@ function App() {
           .filter((entry) => Object.keys(entry.contributions ?? {}).length > 0),
       ),
     );
+  };
+
+  const recipeIsCounting = (recipe: Recipe) =>
+    recipe.countTowardTotals ??
+    shoppingEntries.some((entry) =>
+      Object.keys(entry.contributions ?? {}).some((key) => key.startsWith(`${recipe.id}:`)),
+    );
+
+  const toggleRecipeCounting = (recipe: Recipe) => {
+    if (recipeIsCounting(recipe)) {
+      setRecipes((current) =>
+        current.map((entry) => (entry.id === recipe.id ? { ...entry, countTowardTotals: false } : entry)),
+      );
+      clearRecipeFromShoppingList(recipe);
+    setRecipes((current) =>
+      current.map((entry) => (entry.id === recipe.id ? { ...entry, countTowardTotals: false } : entry)),
+    );
+      setRecipeMessage(`${recipe.name} no longer counts toward shopping-list totals. It stays saved.`);
+    } else {
+      addMissingToShoppingList(recipe);
+      setRecipeMessage(`${recipe.name} now counts toward shopping-list totals.`);
+    }
   };
 
   const cookRecipe = (recipe: Recipe) => {
@@ -1692,7 +1721,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 10</Text>
+            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 11</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -1832,6 +1861,15 @@ function App() {
                   <Text style={styles.recipeInstructions} numberOfLines={3}>{recipe.instructions}</Text>
                 ) : null}
                 {recipe.sourceUrl ? <Text style={styles.recipeSource}>Imported from a recipe webpage</Text> : null}
+                <Pressable
+                  style={[styles.countToggle, recipeIsCounting(recipe) && styles.countToggleOn]}
+                  onPress={() => toggleRecipeCounting(recipe)}
+                  accessibilityLabel={`Count ${recipe.name} toward shopping totals`}
+                >
+                  <Text style={[styles.countToggleText, recipeIsCounting(recipe) && styles.countToggleTextOn]}>
+                    Count toward totals: {recipeIsCounting(recipe) ? 'On' : 'Off'}
+                  </Text>
+                </Pressable>
                 <Pressable style={styles.missingButton} onPress={() => addMissingToShoppingList(recipe)}>
                   <Text style={styles.missingButtonText}>Add missing to shopping list</Text>
                 </Pressable>
@@ -2296,6 +2334,10 @@ const styles = StyleSheet.create({
   recipeInstructions: { color: '#77796F', fontSize: 12, lineHeight: 18, marginTop: 12 },
   recipeSource: { color: '#8D8E84', fontSize: 11, marginTop: 8 },
   missingButton: { height: 42, borderRadius: 13, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center', marginTop: 12 },
+  countToggle: { borderWidth: 1, borderColor: '#D7D8D0', backgroundColor: '#FFFFFF', borderRadius: 14, paddingVertical: 11, alignItems: 'center', marginTop: 12 },
+  countToggleOn: { backgroundColor: '#E8EFDF', borderColor: '#AAB99A' },
+  countToggleText: { color: '#77796F', fontSize: 13, fontWeight: '700' },
+  countToggleTextOn: { color: '#263B2B' },
   missingButtonText: { color: '#263B2B', fontSize: 13, fontWeight: '800' },
   cookButton: { height: 46, borderRadius: 13, backgroundColor: '#263B2B', alignItems: 'center', justifyContent: 'center', marginTop: 14 },
   cookButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
