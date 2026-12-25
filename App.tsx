@@ -1619,18 +1619,20 @@ function App() {
     (globalThis as any).URL.revokeObjectURL(url);
   };
 
-  const copyBackupSnapshot = async () => {
+  const copyBackupSnapshot = async (recipesOnly = false) => {
     const backup = JSON.stringify({
       version: 1,
       exportedAt: new Date().toISOString(),
-      items,
+      items: recipesOnly ? [] : items,
       recipes,
-      shoppingEntries,
+      shoppingEntries: recipesOnly ? [] : shoppingEntries,
     });
     try {
       await (globalThis as any).navigator.clipboard.writeText(backup);
       setRestoreMessage(
-        'Snapshot copied. Send it to whoever you are sharing with; they open the app, tap Paste backup, paste it in, and tap Restore pasted backup. It replaces their current list with this snapshot.',
+        recipesOnly
+          ? 'Recipes copied (ingredients and instructions, no pantry items). Whoever you send it to taps Paste backup in the app and pastes it in; it replaces their current list, so it is best for someone starting fresh.'
+          : 'Snapshot copied. Send it to whoever you are sharing with; they open the app, tap Paste backup, paste it in, and tap Restore pasted backup. It replaces their current list with this snapshot.',
       );
     } catch {
       setPasteBackupText(backup);
@@ -1741,7 +1743,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 12</Text>
+            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 13</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -1752,8 +1754,11 @@ function App() {
               <Pressable style={styles.backupButton} onPress={() => setPasteBackupVisible(true)}>
                 <Text style={styles.backupButtonText}>Paste backup</Text>
               </Pressable>
-              <Pressable style={styles.backupButton} onPress={copyBackupSnapshot}>
+              <Pressable style={styles.backupButton} onPress={() => copyBackupSnapshot(false)}>
                 <Text style={styles.backupButtonText}>Copy snapshot to share</Text>
+              </Pressable>
+              <Pressable style={styles.backupButton} onPress={() => copyBackupSnapshot(true)}>
+                <Text style={styles.backupButtonText}>Copy recipes only</Text>
               </Pressable>
             </View>
 
