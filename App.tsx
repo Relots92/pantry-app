@@ -1667,6 +1667,38 @@ function App() {
     }
   };
 
+  const mergePastedRecipes = () => {
+    try {
+      const parsed = JSON.parse(pasteBackupText.trim());
+      if (!Array.isArray(parsed.recipes)) throw new Error('Not a pantry backup.');
+      const existingNames = new Set(recipes.map((recipe) => normalizeIngredientName(recipe.name)));
+      const existingIds = new Set(recipes.map((recipe) => recipe.id));
+      const incoming: Recipe[] = [];
+      let skipped = 0;
+      for (const recipe of parsed.recipes as Recipe[]) {
+        if (!recipe?.name || !Array.isArray(recipe.ingredients)) { skipped += 1; continue; }
+        if (existingNames.has(normalizeIngredientName(recipe.name))) { skipped += 1; continue; }
+        existingNames.add(normalizeIngredientName(recipe.name));
+        incoming.push({
+          ...recipe,
+          id: existingIds.has(recipe.id) ? `${recipe.id}-${Date.now()}-${incoming.length}` : recipe.id,
+          countTowardTotals: false,
+        });
+      }
+      if (incoming.length) setRecipes((current) => [...current, ...incoming]);
+      setRestoreMessage(
+        `Merged ${incoming.length} recipe${incoming.length === 1 ? '' : 's'} into your app${skipped ? ` (${skipped} skipped as duplicates or invalid)` : ''}. Your pantry items and shopping list were kept as they were.`,
+      );
+      setPasteBackupVisible(false);
+      setPasteBackupText('');
+    } catch (error) {
+      setRestoreMessage(
+        `Could not merge those recipes. ${error instanceof Error ? error.message : ''}`,
+      );
+      setPasteBackupVisible(false);
+    }
+  };
+
   const importBackup = () => {
     const webDocument = (globalThis as any).document;
     if (!webDocument) {
@@ -1743,7 +1775,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 13</Text>
+            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 14</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -1984,7 +2016,7 @@ function App() {
             <Pressable style={styles.modalSheet} onPress={() => undefined}>
               <View style={styles.modalHandle} />
               <Text style={styles.modalTitle}>Paste backup</Text>
-              <Text style={styles.importHint}>Paste the full backup text, then tap Restore pasted backup. This replaces the current items, recipes, and shopping list.</Text>
+              <Text style={styles.importHint}>Paste the full backup text, then choose: Restore replaces your current items, recipes, and shopping list. Merge recipes only adds recipes you do not already have and keeps your pantry and shopping list untouched.</Text>
               <TextInput
                 value={pasteBackupText}
                 onChangeText={setPasteBackupText}
@@ -1997,7 +2029,10 @@ function App() {
                 autoCorrect={false}
               />
               <Pressable style={styles.addButton} onPress={restorePastedBackup}>
-                <Text style={styles.addButtonText}>Restore pasted backup</Text>
+                <Text style={styles.addButtonText}>Restore pasted backup (replace everything)</Text>
+              </Pressable>
+              <Pressable style={styles.countToggle} onPress={mergePastedRecipes}>
+                <Text style={styles.countToggleText}>Merge recipes only (keep my pantry)</Text>
               </Pressable>
             </Pressable>
           </Pressable>
