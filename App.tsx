@@ -1619,6 +1619,26 @@ function App() {
     (globalThis as any).URL.revokeObjectURL(url);
   };
 
+  const copyBackupSnapshot = async () => {
+    const backup = JSON.stringify({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      items,
+      recipes,
+      shoppingEntries,
+    });
+    try {
+      await (globalThis as any).navigator.clipboard.writeText(backup);
+      setRestoreMessage(
+        'Snapshot copied. Send it to whoever you are sharing with; they open the app, tap Paste backup, paste it in, and tap Restore pasted backup. It replaces their current list with this snapshot.',
+      );
+    } catch {
+      setPasteBackupText(backup);
+      setPasteBackupVisible(true);
+      setRestoreMessage('Copying was blocked, so the snapshot text is shown for manual copying.');
+    }
+  };
+
   const restoreBackupText = (text: string) => {
     const parsed = JSON.parse(text);
     if (!Array.isArray(parsed.items) || !Array.isArray(parsed.recipes)) {
@@ -1721,7 +1741,7 @@ function App() {
                 <Text style={styles.restoreBannerText}>{restoreMessage}</Text>
               </View>
             ) : null}
-            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 11</Text>
+            <Text style={styles.versionText}>Version Dec 25, 2026 · fix 12</Text>
             <View style={styles.backupRow}>
               <Pressable style={styles.backupButton} onPress={exportBackup}>
                 <Text style={styles.backupButtonText}>Export backup</Text>
@@ -1731,6 +1751,9 @@ function App() {
               </Pressable>
               <Pressable style={styles.backupButton} onPress={() => setPasteBackupVisible(true)}>
                 <Text style={styles.backupButtonText}>Paste backup</Text>
+              </Pressable>
+              <Pressable style={styles.backupButton} onPress={copyBackupSnapshot}>
+                <Text style={styles.backupButtonText}>Copy snapshot to share</Text>
               </Pressable>
             </View>
 
@@ -2276,8 +2299,8 @@ const styles = StyleSheet.create({
   restoreBanner: { backgroundColor: '#E8EFDF', borderRadius: 16, padding: 14, marginBottom: 12 },
   restoreBannerText: { color: '#263B2B', fontSize: 13, fontWeight: '700', lineHeight: 18 },
   versionText: { color: '#9A9A91', fontSize: 11, marginBottom: 8 },
-  backupRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
-  backupButton: { flex: 1, height: 40, borderRadius: 12, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center' },
+  backupRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 12 },
+  backupButton: { flexGrow: 1, flexBasis: '47%', height: 40, borderRadius: 12, backgroundColor: '#E8EFDF', alignItems: 'center', justifyContent: 'center' },
   backupButtonText: { color: '#263B2B', fontSize: 12, fontWeight: '800' },
   searchWrap: { height: 54, borderRadius: 16, backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, borderWidth: 1, borderColor: '#EBEBE5' },
   searchIcon: { color: '#77786F', fontSize: 23, marginRight: 8, marginTop: -3 },
